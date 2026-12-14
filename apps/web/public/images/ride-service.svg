@@ -1,0 +1,279 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bgGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#F2F3F5;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#E4E7EC;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="carBody" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#1D4ED8;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#1E3A8A;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="carRoof" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#1E3A8A;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#172554;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="wheelGradient" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#1E293B;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#0F172A;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="rimGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#475569;stop-opacity:1" />
+      <stop offset="50%" style="stop-color:#64748B;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#475569;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="windowGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#93C5FD;stop-opacity:0.9" />
+      <stop offset="100%" style="stop-color:#60A5FA;stop-opacity:0.6" />
+    </linearGradient>
+    <linearGradient id="lightGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#FBBF24;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#F59E0B;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="taillightGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#EF4444;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#DC2626;stop-opacity:1" />
+    </linearGradient>
+    <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.15"/>
+    </filter>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="800" height="600" fill="url(#bgGradient)"/>
+
+  <!-- Subtle grid pattern -->
+  <g stroke="#D1D5DB" stroke-width="0.5" opacity="0.3">
+    <line x1="0" y1="100" x2="800" y2="100"/>
+    <line x1="0" y1="200" x2="800" y2="200"/>
+    <line x1="0" y1="300" x2="800" y2="300"/>
+    <line x1="0" y1="400" x2="800" y2="400"/>
+    <line x1="0" y1="500" x2="800" y2="500"/>
+    <line x1="100" y1="0" x2="100" y2="600"/>
+    <line x1="200" y1="0" x2="200" y2="600"/>
+    <line x1="300" y1="0" x2="300" y2="600"/>
+    <line x1="400" y1="0" x2="400" y2="600"/>
+    <line x1="500" y1="0" x2="500" y2="600"/>
+    <line x1="600" y1="0" x2="600" y2="600"/>
+    <line x1="700" y1="0" x2="700" y2="600"/>
+  </g>
+
+  <!-- Road surface -->
+  <ellipse cx="400" cy="520" rx="450" ry="80" fill="#1E293B" opacity="0.3"/>
+  <ellipse cx="400" cy="520" rx="420" ry="70" fill="#0F172A" opacity="0.2"/>
+
+  <!-- Road markings -->
+  <g stroke="#3B6FF0" stroke-width="3" stroke-dasharray="60,40" opacity="0.4">
+    <line x1="80" y1="470" x2="720" y2="470"/>
+    <line x1="80" y1="500" x2="720" y2="500"/>
+  </g>
+
+  <!-- Main Car - Body -->
+  <g filter="url(#shadow)">
+    <!-- Main body -->
+    <path d="M180,380 L180,340 Q180,300 220,280 L580,280 Q620,280 620,320 L620,380 Z" fill="url(#carBody)"/>
+
+    <!-- Roof -->
+    <path d="M240,280 Q240,250 280,240 L540,240 Q580,250 580,280 Z" fill="url(#carRoof)"/>
+
+    <!-- Front fender -->
+    <path d="M180,380 L180,340 Q180,320 195,310 L220,310 L220,380 Z" fill="url(#carBody)" opacity="0.9"/>
+
+    <!-- Rear fender -->
+    <path d="M580,380 L580,340 Q580,320 565,310 L540,310 L540,380 Z" fill="url(#carBody)" opacity="0.9"/>
+
+    <!-- Front bumper -->
+    <rect x="165" y="350" width="20" height="30" rx="4" fill="#1E3A8A"/>
+
+    <!-- Rear bumper -->
+    <rect x="615" y="350" width="20" height="30" rx="4" fill="#1E3A8A"/>
+
+    <!-- Side skirt -->
+    <rect x="200" y="365" width="400" height="15" rx="3" fill="#172554"/>
+
+    <!-- Windows -->
+    <path d="M230,280 Q230,255 255,245 L525,245 Q550,255 550,280 L550,310 L230,310 Z" fill="url(#windowGradient)"/>
+
+    <!-- Window divider -->
+    <line x1="380" y1="245" x2="380" y2="310" stroke="#1D4ED8" stroke-width="3" opacity="0.5"/>
+
+    <!-- A-pillar -->
+    <path d="M230,280 L220,310 L250,310 L255,280 Z" fill="#1E3A8A"/>
+
+    <!-- B-pillar -->
+    <path d="M380,245 L380,310 L390,310 L390,245 Z" fill="#1E3A8A"/>
+
+    <!-- C-pillar -->
+    <path d="M540,280 L550,310 L525,310 L525,280 Z" fill="#1E3A8A"/>
+
+    <!-- Door handles -->
+    <rect x="300" y="320" width="40" height="6" rx="3" fill="#3B6FF0" opacity="0.7"/>
+    <rect x="440" y="320" width="40" height="6" rx="3" fill="#3B6FF0" opacity="0.7"/>
+
+    <!-- Headlights -->
+    <g filter="url(#glow)">
+      <ellipse cx="170" cy="345" rx="18" ry="12" fill="url(#lightGradient)"/>
+      <ellipse cx="170" cy="345" rx="12" ry="8" fill="#FEF3C7"/>
+    </g>
+
+    <!-- Taillights -->
+    <g filter="url(#glow)">
+      <ellipse cx="630" cy="345" rx="16" ry="12" fill="url(#taillightGradient)"/>
+      <ellipse cx="630" cy="345" rx="10" ry="7" fill="#FECACA"/>
+    </g>
+
+    <!-- Front grill -->
+    <g fill="#1E3A8A">
+      <rect x="175" y="355" width="30" height="4" rx="2"/>
+      <rect x="175" y="362" width="30" height="4" rx="2"/>
+      <rect x="175" y="369" width="30" height="4" rx="2"/>
+    </g>
+
+    <!-- Side mirror -->
+    <path d="M220,305 L205,295 L205,285 L220,295 Z" fill="url(#carBody)"/>
+
+    <!-- Antenna -->
+    <path d="M550,240 Q560,200 555,180" stroke="#3B6FF0" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <circle cx="555" cy="180" r="4" fill="#3B6FF0"/>
+
+    <!-- Wheels -->
+    <!-- Front wheel -->
+    <g transform="translate(260, 380)">
+      <circle r="55" fill="url(#wheelGradient)"/>
+      <circle r="40" fill="url(#rimGradient)"/>
+      <circle r="28" fill="#1E293B"/>
+      <g stroke="#334155" stroke-width="3">
+        <line x1="0" y1="-28" x2="0" y2="28"/>
+        <line x1="-28" y1="0" x2="28" y2="0"/>
+        <line x1="-20" y1="-20" x2="20" y2="20"/>
+        <line x1="-20" y1="20" x2="20" y2="-20"/>
+      </g>
+      <circle r="12" fill="#0F172A"/>
+    </g>
+
+    <!-- Rear wheel -->
+    <g transform="translate(540, 380)">
+      <circle r="55" fill="url(#wheelGradient)"/>
+      <circle r="40" fill="url(#rimGradient)"/>
+      <circle r="28" fill="#1E293B"/>
+      <g stroke="#334155" stroke-width="3">
+        <line x1="0" y1="-28" x2="0" y2="28"/>
+        <line x1="-28" y1="0" x2="28" y2="0"/>
+        <line x1="-20" y1="-20" x2="20" y2="20"/>
+        <line x1="-20" y1="20" x2="20" y2="-20"/>
+      </g>
+      <circle r="12" fill="#0F172A"/>
+    </g>
+
+    <!-- Wheel wells -->
+    <path d="M230,380 Q230,350 260,330 L320,330 Q350,350 350,380 Z" fill="#0F172A" opacity="0.5"/>
+    <path d="M490,380 Q490,350 520,330 L580,330 Q610,350 610,380 Z" fill="#0F172A" opacity="0.5"/>
+
+    <!-- Brand badge on hood -->
+    <ellipse cx="240" cy="305" rx="25" ry="15" fill="#1E3A8A" stroke="#3B6FF0" stroke-width="2"/>
+    <text x="240" y="310" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="#3B6FF0">RF</text>
+
+    <!-- License plate -->
+    <rect x="590" y="360" width="50" height="18" rx="3" fill="white" opacity="0.9"/>
+    <text x="615" y="373" text-anchor="middle" font-family="monospace" font-size="10" font-weight="700" fill="#1D4ED8">RFT-001</text>
+  </g>
+
+  <!-- Second car (smaller, in background) -->
+  <g transform="translate(480, 80) scale(0.45)" opacity="0.6" filter="url(#shadow)">
+    <path d="M180,380 L180,340 Q180,300 220,280 L580,280 Q620,280 620,320 L620,380 Z" fill="#3B6FF0"/>
+    <path d="M240,280 Q240,250 280,240 L540,240 Q580,250 580,280 Z" fill="#1E3A8A"/>
+    <path d="M230,280 Q230,255 255,245 L525,245 Q550,255 550,280 L550,310 L230,310 Z" fill="url(#windowGradient)"/>
+    <ellipse cx="170" cy="345" rx="18" ry="12" fill="url(#lightGradient)"/>
+    <ellipse cx="630" cy="345" rx="16" ry="12" fill="url(#taillightGradient)"/>
+    <g transform="translate(260, 380)">
+      <circle r="55" fill="url(#wheelGradient)"/>
+      <circle r="40" fill="url(#rimGradient)"/>
+      <circle r="28" fill="#1E293B"/>
+    </g>
+    <g transform="translate(540, 380)">
+      <circle r="55" fill="url(#wheelGradient)"/>
+      <circle r="40" fill="url(#rimGradient)"/>
+      <circle r="28" fill="#1E293B"/>
+    </g>
+  </g>
+
+  <!-- Third car (small, far background) -->
+  <g transform="translate(100, 180) scale(0.3)" opacity="0.35" filter="url(#shadow)">
+    <path d="M180,380 L180,340 Q180,300 220,280 L580,280 Q620,280 620,320 L620,380 Z" fill="#10B981"/>
+    <path d="M240,280 Q240,250 280,240 L540,240 Q580,250 580,280 Z" fill="#065F46"/>
+    <path d="M230,280 Q230,255 255,245 L525,245 Q550,255 550,280 L550,310 L230,310 Z" fill="url(#windowGradient)"/>
+    <ellipse cx="170" cy="345" rx="18" ry="12" fill="url(#lightGradient)"/>
+    <ellipse cx="630" cy="345" rx="16" ry="12" fill="url(#taillightGradient)"/>
+    <g transform="translate(260, 380)">
+      <circle r="55" fill="url(#wheelGradient)"/>
+      <circle r="40" fill="url(#rimGradient)"/>
+      <circle r="28" fill="#1E293B"/>
+    </g>
+    <g transform="translate(540, 380)">
+      <circle r="55" fill="url(#wheelGradient)"/>
+      <circle r="40" fill="url(#rimGradient)"/>
+      <circle r="28" fill="#1E293B"/>
+    </g>
+  </g>
+
+  <!-- Location pins floating -->
+  <g transform="translate(650, 150)">
+    <path d="M0,0 Q0,-30 -15,-45 Q-15,-55 0,-55 Q15,-55 15,-45 Q30,-30 0,0 Z" fill="#1D4ED8" filter="url(#shadow)"/>
+    <circle cx="0" cy="-38" r="8" fill="white"/>
+    <circle cx="0" cy="-38" r="4" fill="#1D4ED8"/>
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-10; 0,0" dur="3s" repeatCount="indefinite"/>
+  </g>
+
+  <g transform="translate(120, 280)">
+    <path d="M0,0 Q0,-30 -15,-45 Q-15,-55 0,-55 Q15,-55 15,-45 Q30,-30 0,0 Z" fill="#10B981" filter="url(#shadow)" opacity="0.8"/>
+    <circle cx="0" cy="-38" r="8" fill="white"/>
+    <circle cx="0" cy="-38" r="4" fill="#10B981"/>
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-8; 0,0" dur="2.5s" repeatCount="indefinite"/>
+  </g>
+
+  <g transform="translate(700, 350)">
+    <path d="M0,0 Q0,-30 -15,-45 Q-15,-55 0,-55 Q15,-55 15,-45 Q30,-30 0,0 Z" fill="#F59E0B" filter="url(#shadow)" opacity="0.7"/>
+    <circle cx="0" cy="-38" r="8" fill="white"/>
+    <circle cx="0" cy="-38" r="4" fill="#F59E0B"/>
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-12; 0,0" dur="4s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- Route markers on road -->
+  <g fill="#3B6FF0" opacity="0.5">
+    <circle cx="200" cy="485" r="6"/>
+    <circle cx="350" cy="485" r="6"/>
+    <circle cx="500" cy="485" r="6"/>
+    <circle cx="650" cy="485" r="6"/>
+  </g>
+
+  <!-- Accent lines -->
+  <g stroke="#1D4ED8" stroke-width="2" opacity="0.2">
+    <line x1="0" y1="100" x2="800" y2="100"/>
+    <line x1="0" y1="500" x2="800" y2="500"/>
+  </g>
+
+  <!-- Category badges -->
+  <g font-family="system-ui, sans-serif" font-size="11" font-weight="600">
+    <g transform="translate(200, 200)">
+      <rect x="-35" y="-10" width="70" height="20" rx="10" fill="#1D4ED8" opacity="0.9"/>
+      <text x="0" y="4" text-anchor="middle" fill="white">Economy</text>
+    </g>
+    <g transform="translate(480, 120)">
+      <rect x="-35" y="-10" width="70" height="20" rx="10" fill="#10B981" opacity="0.9"/>
+      <text x="0" y="4" text-anchor="middle" fill="white">Comfort</text>
+    </g>
+    <g transform="translate(150, 300)">
+      <rect x="-35" y="-10" width="70" height="20" rx="10" fill="#F59E0B" opacity="0.9"/>
+      <text x="0" y="4" text-anchor="middle" fill="white">Premium</text>
+    </g>
+  </g>
+
+  <!-- RouteFlow branding -->
+  <text x="400" y="580" text-anchor="middle" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#1D4ED8" opacity="0.15">RouteFlow</text>
+</svg>
