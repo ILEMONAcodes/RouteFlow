@@ -1,10 +1,11 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import Trip, TripStatus, Offer, User, UserRole, DriverProfile, DriverStatus
+from app.models import DriverProfile, DriverStatus, Offer, Trip, TripStatus, User, UserRole
 from app.modules.offers.schemas import OfferCreate, OfferResponse
 
 settings = get_settings()
@@ -22,7 +23,7 @@ class OfferService:
         if trip.status != TripStatus.OFFERED or not trip.is_offer_mode:
             raise ValueError("Trip is not in offer mode")
 
-        if trip.expires_at and trip.expires_at < datetime.now(timezone.utc):
+        if trip.expires_at and trip.expires_at < datetime.now(UTC):
             raise ValueError("Trip has expired")
 
         driver = await self.db.get(User, driver_id)
@@ -51,7 +52,7 @@ class OfferService:
             trip_id=trip_id,
             driver_id=driver_id,
             amount_kobo=data.amount_kobo,
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=settings.offer_mode_expiry_seconds),
+            expires_at=datetime.now(UTC) + timedelta(seconds=settings.offer_mode_expiry_seconds),
         )
         self.db.add(offer)
         await self.db.flush()
@@ -72,14 +73,14 @@ class OfferService:
         if offer.status != "pending":
             raise ValueError("Offer is no longer valid")
 
-        if offer.expires_at < datetime.now(timezone.utc):
+        if offer.expires_at < datetime.now(UTC):
             raise ValueError("Offer has expired")
 
         offer.status = "accepted"
         trip.driver_id = offer.driver_id
         trip.fare_final_kobo = offer.amount_kobo
         trip.status = TripStatus.ACCEPTED
-        trip.accepted_at = datetime.now(timezone.utc)
+        trip.accepted_at = datetime.now(UTC)
 
         await self._cancel_other_offers(trip.id, offer.id)
 

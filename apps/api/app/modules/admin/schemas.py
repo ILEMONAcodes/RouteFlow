@@ -1,7 +1,6 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional
-from datetime import datetime, date
-from uuid import UUID
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DriverListItem(BaseModel):

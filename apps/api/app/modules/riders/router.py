@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.security import get_current_user_token
-from app.modules.riders.schemas import RiderProfileUpdate, RiderProfileResponse, TripHistoryItem
+from app.modules.riders.schemas import RiderProfileResponse, RiderProfileUpdate, TripHistoryItem
 from app.modules.riders.service import RiderService
 
 router = APIRouter(prefix="/riders", tags=["riders"])

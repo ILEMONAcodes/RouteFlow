@@ -1,7 +1,7 @@
-from sqlalchemy import String, ForeignKey, Text, Index, JSON
+from sqlalchemy import JSON, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, uuid_pk, created_at
+from app.models.base import Base, created_at, uuid_pk
 
 
 class AuditLog(Base):

@@ -1,11 +1,11 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
-from sqlalchemy import select
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import SOSAlert, SOSStatus, Trip, User
-from app.modules.safety.schemas import SOSSendRequest, SOSAlertResponse, ShareTripRequest, ShareTripResponse
+from app.models import SOSAlert, SOSStatus, Trip
+from app.modules.safety.schemas import ShareTripResponse, SOSAlertResponse, SOSSendRequest
 
 settings = get_settings()
 
@@ -59,7 +59,7 @@ class SafetyService:
         if user_role == "driver" and trip.driver_id != user_id:
             raise ValueError("Not authorized")
 
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+        expires_at = datetime.now(UTC) + timedelta(hours=24)
         share_token = f"share-{trip.id}-{int(expires_at.timestamp())}"
         share_url = f"{settings.app_name.lower()}://trip/{share_token}"
 

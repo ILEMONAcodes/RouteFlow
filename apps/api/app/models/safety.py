@@ -1,8 +1,9 @@
 import enum
-from sqlalchemy import String, Enum, ForeignKey, Numeric, Text, Index, JSON
-from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, uuid_pk, created_at, updated_at
+from sqlalchemy import Enum, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, created_at, updated_at, uuid_pk
 
 
 class SOSStatus(str, enum.Enum):

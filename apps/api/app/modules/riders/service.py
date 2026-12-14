@@ -1,9 +1,14 @@
 from uuid import UUID
-from sqlalchemy import select, desc
+
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import User, Trip, TripStatus
-from app.modules.riders.schemas import RiderProfileUpdate, RiderProfileResponse, SavedPlaceCreate, SavedPlaceResponse, TripHistoryItem
+from app.models import Trip, User
+from app.modules.riders.schemas import (
+    RiderProfileResponse,
+    RiderProfileUpdate,
+    TripHistoryItem,
+)
 
 
 class RiderService:

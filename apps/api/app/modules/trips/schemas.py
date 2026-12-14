@@ -1,8 +1,6 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional
 from datetime import datetime
-from uuid import UUID
-from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TripCreate(BaseModel):

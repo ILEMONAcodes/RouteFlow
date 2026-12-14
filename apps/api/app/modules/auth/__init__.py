@@ -1,7 +1,7 @@
+from app.modules.auth.repository import AuthRepository
 from app.modules.auth.router import router
 from app.modules.auth.schemas import OTPRequest, OTPVerify, TokenResponse, UserProfile
 from app.modules.auth.service import AuthService
-from app.modules.auth.repository import AuthRepository
 
 __all__ = [
     "router",

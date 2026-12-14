@@ -1,10 +1,10 @@
 from app.modules.pricing.router import router
 from app.modules.pricing.schemas import (
+    FareRuleCreate,
+    FareRuleResponse,
+    FareRuleUpdate,
     QuoteRequest,
     QuoteResponse,
-    FareRuleCreate,
-    FareRuleUpdate,
-    FareRuleResponse,
 )
 from app.modules.pricing.service import PricingService
 

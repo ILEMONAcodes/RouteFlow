@@ -1,31 +1,31 @@
-from datetime import datetime, date, timezone
+from datetime import UTC, datetime
 from uuid import UUID
-from sqlalchemy import select, func, desc
+
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    User,
-    UserRole,
+    DocumentStatus,
+    DriverDocument,
     DriverProfile,
     DriverStatus,
-    DriverDocument,
-    DocumentStatus,
-    Trip,
-    TripStatus,
+    FareRule,
+    LedgerEntry,
     SOSAlert,
     SOSStatus,
-    LedgerEntry,
-    FareRule,
-    VehicleCategory,
+    Trip,
+    TripStatus,
+    User,
+    UserRole,
 )
 from app.modules.admin.schemas import (
-    DriverListItem,
     DocumentReviewRequest,
-    TripListItem,
+    DriverListItem,
+    FareRuleAdminResponse,
     PayoutRequest,
     PayoutResponse,
     SOSAlertListItem,
-    FareRuleAdminResponse,
+    TripListItem,
 )
 
 
@@ -73,7 +73,7 @@ class AdminService:
             document.status = DocumentStatus.REJECTED
             document.rejection_reason = data.rejection_reason
 
-        document.reviewed_at = datetime.now(timezone.utc)
+        document.reviewed_at = datetime.now(UTC)
         await self.db.flush()
         return document
 

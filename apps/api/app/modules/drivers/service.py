@@ -1,33 +1,31 @@
-from datetime import date, datetime, timedelta, timezone
-from uuid import UUID
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from sqlalchemy import select, func, and_
+from uuid import UUID
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import (
-    User,
-    UserRole,
+    DocumentStatus,
+    DocumentType,
+    DriverDocument,
+    DriverLocation,
     DriverProfile,
     DriverStatus,
-    Vehicle,
-    DriverDocument,
-    DocumentType,
-    DocumentStatus,
-    Trip,
-    TripStatus,
     LedgerEntry,
-    DriverLocation,
+    User,
+    UserRole,
+    Vehicle,
 )
 from app.modules.drivers.schemas import (
+    AvailabilityUpdate,
+    DriverDocumentResponse,
+    DriverDocumentUpload,
     DriverOnboardingRequest,
     DriverProfileResponse,
-    VehicleCreate,
-    VehicleResponse,
-    DriverDocumentUpload,
-    DriverDocumentResponse,
-    AvailabilityUpdate,
     EarningsResponse,
+    VehicleResponse,
 )
 
 settings = get_settings()
@@ -141,7 +139,7 @@ class DriverService:
             profile.current_lat = Decimal(str(data.lat))
         if data.lng is not None:
             profile.current_lng = Decimal(str(data.lng))
-        profile.last_location_update = datetime.now(timezone.utc)
+        profile.last_location_update = datetime.now(UTC)
 
         if data.is_online:
             loc = DriverLocation(
@@ -161,7 +159,7 @@ class DriverService:
 
     async def get_earnings(self, user_id: UUID) -> EarningsResponse:
         profile = await self._get_profile_by_user(user_id)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         week_start = today_start - timedelta(days=today_start.weekday())
         month_start = today_start.replace(day=1)
@@ -263,13 +261,12 @@ class DriverService:
 
         key = f"driver:location:{user_id}"
         if lat is not None and lng is not None and is_online:
-            import json
             await redis.geoadd("drivers:online", (lng, lat, str(user_id)))
             await redis.hset(key, mapping={
                 "lat": str(lat),
                 "lng": str(lng),
                 "is_online": "1",
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
             })
             await redis.expire(key, 300)
         else:

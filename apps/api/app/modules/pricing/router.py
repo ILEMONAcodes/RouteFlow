@@ -3,7 +3,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.security import get_current_user_token
-from app.modules.pricing.schemas import QuoteRequest, QuoteResponse, FareRuleCreate, FareRuleUpdate, FareRuleResponse
+from app.modules.pricing.schemas import (
+    FareRuleCreate,
+    FareRuleResponse,
+    FareRuleUpdate,
+    QuoteRequest,
+    QuoteResponse,
+)
 from app.modules.pricing.service import PricingService
 
 router = APIRouter(prefix="/pricing", tags=["pricing"])

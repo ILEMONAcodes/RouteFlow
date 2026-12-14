@@ -1,7 +1,7 @@
-from sqlalchemy import ForeignKey, Numeric, Text, Index
+from sqlalchemy import ForeignKey, Index, Numeric, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, uuid_pk, created_at
+from app.models.base import Base, created_at, uuid_pk
 
 
 class Rating(Base):

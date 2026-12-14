@@ -1,23 +1,20 @@
-import random
 import hashlib
-from datetime import datetime, timedelta, timezone
+import random
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import (
+    clear_refresh_token_cookie,
     create_access_token,
     create_refresh_token,
-    verify_password,
-    get_password_hash,
     set_refresh_token_cookie,
-    clear_refresh_token_cookie,
 )
-from app.models import User, UserRole, OTPCode
+from app.models import OTPCode, User, UserRole
 from app.modules.auth.schemas import OTPRequest, OTPVerify, TokenResponse, UserProfile
-
 
 settings = get_settings()
 
@@ -40,7 +37,7 @@ class AuthService:
             select(OTPCode).where(OTPCode.phone == phone).order_by(OTPCode.created_at.desc())
         )
         recent_otp = existing.scalars().first()
-        if recent_otp and recent_otp.expires_at > datetime.now(timezone.utc):
+        if recent_otp and recent_otp.expires_at > datetime.now(UTC):
             raise ValueError("OTP already sent. Please wait before requesting another.")
 
         code = self._generate_otp()
@@ -49,7 +46,7 @@ class AuthService:
         otp = OTPCode(
             phone=phone,
             code_hash=code_hash,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=OTP_TTL_MINUTES),
+            expires_at=datetime.now(UTC) + timedelta(minutes=OTP_TTL_MINUTES),
         )
         self.db.add(otp)
         await self.db.flush()
@@ -73,7 +70,7 @@ class AuthService:
         if otp.attempts >= OTP_MAX_ATTEMPTS:
             raise ValueError("Too many attempts. Please request a new OTP.")
 
-        if otp.expires_at < datetime.now(timezone.utc):
+        if otp.expires_at < datetime.now(UTC):
             raise ValueError("OTP has expired. Please request a new one.")
 
         if not self._verify_otp(data.code, otp.code_hash):
@@ -158,7 +155,7 @@ class AuthService:
         await self.db.execute(
             delete(OTPCode).where(
                 OTPCode.phone == phone,
-                OTPCode.expires_at < datetime.now(timezone.utc),
+                OTPCode.expires_at < datetime.now(UTC),
             )
         )
 

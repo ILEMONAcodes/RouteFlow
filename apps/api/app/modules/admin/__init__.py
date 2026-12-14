@@ -1,12 +1,12 @@
 from app.modules.admin.router import router
 from app.modules.admin.schemas import (
-    DriverListItem,
     DocumentReviewRequest,
-    TripListItem,
+    DriverListItem,
+    FareRuleAdminResponse,
     PayoutRequest,
     PayoutResponse,
     SOSAlertListItem,
-    FareRuleAdminResponse,
+    TripListItem,
 )
 from app.modules.admin.service import AdminService
 

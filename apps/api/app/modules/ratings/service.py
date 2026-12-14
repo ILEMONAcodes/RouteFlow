@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
 from uuid import UUID
-from sqlalchemy import select, func
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Trip, TripStatus, Rating, User, DriverProfile
+from app.models import DriverProfile, Rating, Trip, TripStatus
 from app.modules.ratings.schemas import RatingCreate, RatingResponse
 
 

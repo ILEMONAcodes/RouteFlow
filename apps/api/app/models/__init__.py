@@ -1,18 +1,18 @@
-from app.models.user import User, UserRole, OTPCode
+from app.models.audit import AuditLog
 from app.models.driver import (
+    DocumentStatus,
+    DocumentType,
+    DriverDocument,
     DriverProfile,
     DriverStatus,
     Vehicle,
-    DriverDocument,
-    DocumentType,
-    DocumentStatus,
 )
-from app.models.trip import Trip, TripStatus, TripEvent, TripEventType, Offer, PaymentMethod
-from app.models.pricing import FareRule, VehicleCategory, ServiceArea, Landmark
-from app.models.payment import Payment, PaymentStatus, PaymentProvider, LedgerEntry
+from app.models.payment import LedgerEntry, Payment, PaymentProvider, PaymentStatus
+from app.models.pricing import FareRule, Landmark, ServiceArea, VehicleCategory
 from app.models.rating import Rating
-from app.models.safety import SOSAlert, SOSStatus, DriverLocation
-from app.models.audit import AuditLog
+from app.models.safety import DriverLocation, SOSAlert, SOSStatus
+from app.models.trip import Offer, PaymentMethod, Trip, TripEvent, TripEventType, TripStatus
+from app.models.user import OTPCode, User, UserRole
 
 __all__ = [
     "User",

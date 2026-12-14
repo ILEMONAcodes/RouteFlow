@@ -1,23 +1,28 @@
-import hmac
 import hashlib
-from datetime import datetime, timezone
+import hmac
+from datetime import UTC, datetime
 from uuid import UUID
-from decimal import Decimal
-from sqlalchemy import select, func
-from sqlalchemy.ext.asyncio import AsyncSession
+
 import httpx
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import (
+    DriverProfile,
+    LedgerEntry,
+    Payment,
+    PaymentProvider,
+    PaymentStatus,
     Trip,
     TripStatus,
-    Payment,
-    PaymentStatus,
-    PaymentProvider,
-    LedgerEntry,
-    DriverProfile,
 )
-from app.modules.payments.schemas import PaymentInitializeRequest, PaymentInitializeResponse, PaymentVerifyResponse, WebhookEvent
+from app.modules.payments.schemas import (
+    PaymentInitializeRequest,
+    PaymentInitializeResponse,
+    PaymentVerifyResponse,
+    WebhookEvent,
+)
 
 settings = get_settings()
 
@@ -41,7 +46,7 @@ class PaymentService:
         if existing.scalars().first():
             raise ValueError("Payment already initialized for this trip")
 
-        reference = f"RF-{trip.id}-{int(datetime.now(timezone.utc).timestamp())}"
+        reference = f"RF-{trip.id}-{int(datetime.now(UTC).timestamp())}"
         amount_kobo = trip.fare_final_kobo or trip.fare_estimate_kobo
         commission_kobo = int(amount_kobo * settings.commission_percentage)
         net_to_driver_kobo = amount_kobo - commission_kobo
@@ -152,7 +157,7 @@ class PaymentService:
     async def _process_successful_payment(self, payment: Payment, paystack_data: dict):
         payment.status = PaymentStatus.SUCCESS
         payment.provider_reference = paystack_data.get("id") or paystack_data.get("reference")
-        payment.paid_at = datetime.now(timezone.utc)
+        payment.paid_at = datetime.now(UTC)
 
         trip = await self.db.get(Trip, payment.trip_id)
         if trip:
@@ -212,7 +217,7 @@ class PaymentService:
             commission_kobo=commission_kobo,
             net_to_driver_kobo=net_to_driver_kobo,
             reference=f"CASH-{trip.id}",
-            paid_at=datetime.now(timezone.utc),
+            paid_at=datetime.now(UTC),
         )
         self.db.add(payment)
 

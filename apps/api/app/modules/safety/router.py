@@ -3,7 +3,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.security import get_current_user_token
-from app.modules.safety.schemas import SOSSendRequest, SOSAlertResponse, ShareTripRequest, ShareTripResponse
+from app.modules.safety.schemas import (
+    ShareTripRequest,
+    ShareTripResponse,
+    SOSAlertResponse,
+    SOSSendRequest,
+)
 from app.modules.safety.service import SafetyService
 
 router = APIRouter(prefix="/safety", tags=["safety"])

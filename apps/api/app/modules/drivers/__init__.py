@@ -1,13 +1,13 @@
 from app.modules.drivers.router import router
 from app.modules.drivers.schemas import (
+    AvailabilityUpdate,
+    DriverDocumentResponse,
+    DriverDocumentUpload,
     DriverOnboardingRequest,
     DriverProfileResponse,
+    EarningsResponse,
     VehicleCreate,
     VehicleResponse,
-    DriverDocumentUpload,
-    DriverDocumentResponse,
-    AvailabilityUpdate,
-    EarningsResponse,
 )
 from app.modules.drivers.service import DriverService
 

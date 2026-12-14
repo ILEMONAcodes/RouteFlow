@@ -4,13 +4,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.security import get_current_user_token
 from app.modules.admin.schemas import (
-    DriverListItem,
     DocumentReviewRequest,
-    TripListItem,
+    DriverListItem,
+    FareRuleAdminResponse,
     PayoutRequest,
     PayoutResponse,
     SOSAlertListItem,
-    FareRuleAdminResponse,
+    TripListItem,
 )
 from app.modules.admin.service import AdminService
 

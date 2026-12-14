@@ -1,12 +1,20 @@
 import enum
 from decimal import Decimal
-from sqlalchemy import (
-    String, Enum, ForeignKey, Index, Numeric, Text, JSON, UniqueConstraint, DateTime, func
-)
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-from app.models.base import Base, uuid_pk, created_at, updated_at
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, created_at, updated_at, uuid_pk
 
 
 class TripStatus(str, enum.Enum):
@@ -118,7 +126,7 @@ class TripEvent(Base):
     event_type: Mapped[TripEventType] = mapped_column(Enum(TripEventType), nullable=False)
     actor_role: Mapped[str] = mapped_column(String(20), nullable=False)
     actor_id: Mapped[__import__("uuid").UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
-    metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    event_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[created_at]
 
     trip: Mapped["Trip"] = relationship(back_populates="events")

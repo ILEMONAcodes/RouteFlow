@@ -1,9 +1,10 @@
 import enum
 from datetime import date
-from sqlalchemy import String, Enum, ForeignKey, Date, Index, Numeric, Text
+
+from sqlalchemy import Date, Enum, ForeignKey, Index, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, uuid_pk, created_at, updated_at
+from app.models.base import Base, created_at, updated_at, uuid_pk
 
 
 class DriverStatus(str, enum.Enum):

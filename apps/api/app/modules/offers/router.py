@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.security import get_current_user_token
-from app.modules.offers.schemas import OfferCreate, OfferResponse, OfferAcceptRequest
+from app.modules.offers.schemas import OfferCreate, OfferResponse
 from app.modules.offers.service import OfferService
 
 router = APIRouter(prefix="/offers", tags=["offers"])

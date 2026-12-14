@@ -1,11 +1,17 @@
-from decimal import Decimal, ROUND_HALF_UP
-from uuid import UUID
+from decimal import Decimal
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import FareRule, VehicleCategory, ServiceArea
-from app.modules.pricing.schemas import QuoteRequest, QuoteResponse, FareRuleCreate, FareRuleUpdate, FareRuleResponse
+from app.models import FareRule, ServiceArea, VehicleCategory
+from app.modules.pricing.schemas import (
+    FareRuleCreate,
+    FareRuleResponse,
+    FareRuleUpdate,
+    QuoteRequest,
+    QuoteResponse,
+)
 
 settings = get_settings()
 
@@ -109,7 +115,7 @@ class PricingService:
         area = result.scalars().first()
         if not area:
             return
-        from geoalchemy2.functions import ST_Contains, ST_SetSRID, ST_MakePoint
+        from geoalchemy2.functions import ST_Contains, ST_MakePoint, ST_SetSRID
         contains = await self.db.execute(
             select(ST_Contains(area.boundary, ST_SetSRID(ST_MakePoint(lng, lat), 4326)))
         )

@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Header
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.security import get_current_user_token
-from app.modules.trips.schemas import TripCreate, TripResponse, CancelTripRequest, PinVerifyRequest
+from app.modules.trips.schemas import CancelTripRequest, PinVerifyRequest, TripCreate, TripResponse
 from app.modules.trips.service import TripService
 
 router = APIRouter(prefix="/trips", tags=["trips"])

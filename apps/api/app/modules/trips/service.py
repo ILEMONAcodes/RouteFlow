@@ -1,30 +1,29 @@
-from datetime import datetime, timedelta, timezone
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from sqlalchemy import select, func, and_, or_, text
+from uuid import UUID
+
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import get_settings
 from app.core.redis import get_redis
 from app.models import (
-    User,
-    UserRole,
     DriverProfile,
     DriverStatus,
-    Vehicle,
-    Trip,
-    TripStatus,
-    TripEvent,
-    TripEventType,
+    Offer,
     PaymentMethod,
     ServiceArea,
-    FareRule,
+    Trip,
+    TripEvent,
+    TripEventType,
+    TripStatus,
+    User,
+    UserRole,
+    Vehicle,
     VehicleCategory,
-    Offer,
 )
-from app.modules.trips.schemas import TripCreate, TripResponse, CancelTripRequest, PinVerifyRequest
 from app.modules.pricing.service import PricingService
+from app.modules.trips.schemas import CancelTripRequest, PinVerifyRequest, TripCreate, TripResponse
 
 settings = get_settings()
 
@@ -88,8 +87,8 @@ class TripService:
             fare_estimate_kobo=fare_estimate,
             booking_fee_kobo=booking_fee,
             rider_offer_kobo=data.rider_offer_kobo,
-            requested_at=datetime.now(timezone.utc),
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.matching_trip_expiry_minutes),
+            requested_at=datetime.now(UTC),
+            expires_at=datetime.now(UTC) + timedelta(minutes=settings.matching_trip_expiry_minutes),
             route_geometry=route_geometry,
         )
         self.db.add(trip)
@@ -135,7 +134,7 @@ class TripService:
         await self._transition_status(trip, TripStatus.CANCELLED, user_role, {"reason": data.reason})
         trip.cancellation_reason = data.reason
         trip.cancelled_by_role = user_role
-        trip.cancelled_at = datetime.now(timezone.utc)
+        trip.cancelled_at = datetime.now(UTC)
 
         if trip.driver_id:
             await self._notify_driver_cancelled(trip.driver_id, trip.id)
@@ -166,7 +165,7 @@ class TripService:
 
         trip.driver_id = driver_id
         await self._transition_status(trip, TripStatus.ACCEPTED, "driver")
-        trip.accepted_at = datetime.now(timezone.utc)
+        trip.accepted_at = datetime.now(UTC)
 
         await self._cancel_other_offers(trip.id)
 
@@ -178,7 +177,7 @@ class TripService:
             raise ValueError(f"Trip must be accepted, current: {trip.status.value}")
 
         await self._transition_status(trip, TripStatus.ARRIVED, "driver")
-        trip.arrived_at = datetime.now(timezone.utc)
+        trip.arrived_at = datetime.now(UTC)
         return await self._build_response(trip)
 
     async def start_trip(self, trip_id: UUID, driver_id: UUID, data: PinVerifyRequest) -> TripResponse:
@@ -190,8 +189,8 @@ class TripService:
             raise ValueError("Invalid trip PIN")
 
         await self._transition_status(trip, TripStatus.IN_PROGRESS, "driver", {"pin_verified": True})
-        trip.started_at = datetime.now(timezone.utc)
-        trip.pin_verified_at = datetime.now(timezone.utc)
+        trip.started_at = datetime.now(UTC)
+        trip.pin_verified_at = datetime.now(UTC)
         return await self._build_response(trip)
 
     async def complete_trip(self, trip_id: UUID, driver_id: UUID) -> TripResponse:
@@ -200,7 +199,7 @@ class TripService:
             raise ValueError(f"Trip must be in progress, current: {trip.status.value}")
 
         await self._transition_status(trip, TripStatus.COMPLETED, "driver")
-        trip.completed_at = datetime.now(timezone.utc)
+        trip.completed_at = datetime.now(UTC)
 
         profile = await self.db.get(DriverProfile, driver_id)
         if profile:
@@ -219,18 +218,18 @@ class TripService:
         if not trip.trip_pin or trip.trip_pin != data.pin:
             raise ValueError("Invalid PIN")
 
-        trip.pin_verified_at = datetime.now(timezone.utc)
+        trip.pin_verified_at = datetime.now(UTC)
         await self._log_event(trip.id, TripEventType.PIN_VERIFIED, "rider", rider_id)
         return await self._build_response(trip)
 
     async def _start_matching(self, trip: Trip):
         await self._transition_status(trip, TripStatus.OFFERED, "system")
-        trip.offered_at = datetime.now(timezone.utc)
+        trip.offered_at = datetime.now(UTC)
         await self._find_drivers(trip)
 
     async def _start_offer_mode(self, trip: Trip):
         await self._transition_status(trip, TripStatus.OFFERED, "system")
-        trip.offered_at = datetime.now(timezone.utc)
+        trip.offered_at = datetime.now(UTC)
         await self._find_drivers_for_offers(trip)
 
     async def _find_drivers(self, trip: Trip):
@@ -270,7 +269,7 @@ class TripService:
             trip_id=trip_id,
             driver_id=driver_id,
             amount_kobo=trip.fare_estimate_kobo,
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=settings.matching_request_timeout_seconds),
+            expires_at=datetime.now(UTC) + timedelta(seconds=settings.matching_request_timeout_seconds),
         )
         self.db.add(offer)
         await self._log_event(trip_id, TripEventType.OFFERED, "system", driver_id, {"driver_id": str(driver_id)})
@@ -284,7 +283,7 @@ class TripService:
 
     async def _expire_trip(self, trip: Trip):
         await self._transition_status(trip, TripStatus.EXPIRED, "system")
-        trip.expires_at = datetime.now(timezone.utc)
+        trip.expires_at = datetime.now(UTC)
 
     async def _get_active_trip_for_rider(self, rider_id: UUID) -> Trip | None:
         result = await self.db.execute(
@@ -378,7 +377,7 @@ class TripService:
         if not area:
             return
 
-        from geoalchemy2.functions import ST_Contains, ST_SetSRID, ST_MakePoint
+        from geoalchemy2.functions import ST_Contains, ST_MakePoint, ST_SetSRID
         contains = await self.db.execute(
             select(ST_Contains(area.boundary, ST_SetSRID(ST_MakePoint(lng, lat), 4326)))
         )

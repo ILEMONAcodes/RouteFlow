@@ -4,13 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.security import get_current_user_token
 from app.modules.drivers.schemas import (
+    AvailabilityUpdate,
+    DriverDocumentResponse,
+    DriverDocumentUpload,
     DriverOnboardingRequest,
     DriverProfileResponse,
-    VehicleCreate,
-    VehicleResponse,
-    DriverDocumentUpload,
-    DriverDocumentResponse,
-    AvailabilityUpdate,
     EarningsResponse,
 )
 from app.modules.drivers.service import DriverService

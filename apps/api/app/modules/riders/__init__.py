@@ -1,7 +1,7 @@
 from app.modules.riders.router import router
 from app.modules.riders.schemas import (
-    RiderProfileUpdate,
     RiderProfileResponse,
+    RiderProfileUpdate,
     SavedPlaceCreate,
     SavedPlaceResponse,
     TripHistoryItem,
