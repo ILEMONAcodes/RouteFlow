@@ -97,7 +97,10 @@ export class AuthApiError extends Error {
   }
 }
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+// Bare API origin, no /v1 suffix: every call site appends /v1/... paths.
+// `||` (not `??`) so a blank value baked at build time — e.g. left empty
+// in a hosting dashboard — falls back instead of calling relative URLs.
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 const API_URL = API_BASE_URL;
 
 // Access token lives in memory only. The refresh token is an httpOnly

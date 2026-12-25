@@ -1,11 +1,13 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.core.config import get_settings, parse_cors_origins
-from app.core.db import close_db, init_db
+from app.core.bootstrap import run_startup_tasks
+from app.core.config import get_settings, parse_cors_origins, startup_summary
+from app.core.db import async_session_maker, close_db, init_db
 from app.core.rate_limit import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.redis import close_redis, init_redis
 from app.modules.admin.router import router as admin_router
@@ -21,12 +23,17 @@ from app.modules.ratings.router import router as ratings_router
 from app.modules.safety.router import router as safety_router
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info("RouteFlow API starting: %s", startup_summary(settings))
     await init_db()
     await init_redis()
+    # Env-driven first-boot tasks for hosts with no shell (bootstrap
+    # admin, FCT polygon seed). Each logs and never blocks boot.
+    await run_startup_tasks(settings, async_session_maker)
     yield
     await close_redis()
     await close_db()

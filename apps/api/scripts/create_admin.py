@@ -5,11 +5,13 @@ Admins cannot self-register through OTP, so an operator runs this once:
     cd apps/api
     python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
 
-The OTP endpoints only accept customer/courier roles, so this account
-cannot sign in through the app yet; admin sign-in arrives with the admin
-dashboard phase. The account exists so approvals data has an owner and the
-role is ready. Refuses to run in production unless --confirm-production
-is passed.
+The admin then signs in at /dashboard with a phone OTP; admin OTP
+works only for an existing active admin and never creates or promotes
+an account. On hosts with no shell (Render free tier), set
+BOOTSTRAP_ADMIN_PHONE/BOOTSTRAP_ADMIN_NAME instead — startup creates
+the admin if the number is unused, but never promotes an existing
+customer/courier like this script does. Refuses to run in production
+unless --confirm-production is passed.
 """
 
 import argparse

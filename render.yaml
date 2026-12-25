@@ -1,0 +1,170 @@
+# RouteFlow staging on Render (Blueprint). Step-by-step: DEPLOY.md.
+#
+# This is a TEST deployment on free plans, not production:
+# - Free web services sleep after ~15 minutes idle; first request after
+#   sleep takes about a minute to wake. 750 free instance hours/month
+#   are shared across the account.
+# - The free Postgres (1 GB) expires 30 days after creation, with a
+#   14-day grace period, then is deleted. Test data only.
+# - The free Key Value (Redis) is 25 MB in-memory; contents vanish on
+#   restart. That is fine for OTP/rate-limit/live-event keys.
+# - Photos/documents use local disk until S3/R2 keys are set, and are
+#   lost on restart/redeploy.
+# - Without Termii keys, OTP codes print to the routeflow-api Logs.
+#   Anyone with log access can sign in as any number. Test data only.
+#
+# Service names become URLs: https://routeflow-web.onrender.com and
+# https://routeflow-api.onrender.com. If a name is already taken on
+# Render, yours gets a suffix (routeflow-web-xxxx.onrender.com) — then
+# every URL variable below must use the ACTUAL URLs from the dashboard,
+# and the web service needs a cache-clearing redeploy because
+# NEXT_PUBLIC_API_URL is baked into the web build.
+#
+# Variables marked `sync: false` are prompted for when the Blueprint is
+# first applied and can be edited later in the Render dashboard
+# (service -> Environment). Blank optional values are treated as unset
+# by the API.
+
+databases:
+  - name: routeflow-db
+    plan: free
+    region: frankfurt # closest Render region to Nigeria
+    databaseName: routeflow
+    user: routeflow
+    ipAllowList: [] # internal connections only, no public access
+
+services:
+  - type: keyvalue
+    name: routeflow-redis
+    plan: free
+    region: frankfurt
+    ipAllowList: [] # internal only
+    # Rate-limit/OTP keys are safe to evict under memory pressure.
+    maxmemoryPolicy: allkeys-lru
+
+  - type: web
+    name: routeflow-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    rootDir: apps/api
+    buildFilter:
+      paths:
+        - apps/api/**
+        - render.yaml
+    # Poetry is pinned to the version that generated poetry.lock.
+    # --no-root: the app runs from source in rootDir; only its
+    # dependencies need installing.
+    buildCommand: pip install poetry==2.5.3 && poetry config virtualenvs.create false && poetry install --only=main --no-root --no-interaction --no-ansi
+    # Migrations run on every start; they are idempotent. If this
+    # fails, check the service Logs (usually database/PostGIS).
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: ENVIRONMENT
+        value: staging
+      # Render generates a strong random secret. If the API logs say
+      # SECRET_KEY is too short, replace it in the dashboard with your
+      # own long random value (32+ characters).
+      - key: SECRET_KEY
+        generateValue: true
+      # Internal connection string; the API rewrites postgres:// to
+      # the asyncpg driver itself.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: routeflow-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: routeflow-redis
+          type: keyvalue
+          property: connectionString
+      # Render's proxy overwrites X-Forwarded-For, so the first entry
+      # is the real client IP for rate limits.
+      - key: TRUST_PROXY
+        value: "true"
+      # Web and API are different onrender.com subdomains (different
+      # sites), so the refresh cookie needs SameSite=None + Secure or
+      # sign-in will not survive a page refresh.
+      - key: COOKIE_SAMESITE
+        value: none
+      # Seed the approximate FCT polygon into PostGIS on startup.
+      - key: SEED_FCT_POLYGON
+        value: "true"
+      # REQUIRED: the web origin, scheme + host only, no trailing
+      # slash. Example: https://routeflow-web.onrender.com
+      # The API refuses to boot in staging without this.
+      - key: CORS_ORIGINS
+        sync: false
+      # REQUIRED: same web origin. Paystack returns browsers to
+      # PUBLIC_WEB_URL/payment/callback.
+      # Example: https://routeflow-web.onrender.com
+      - key: PUBLIC_WEB_URL
+        sync: false
+      # First admin (free tier has no shell): your Nigerian number,
+      # e.g. 08035550142. Created on first boot only if no user has
+      # that number; an existing customer/rider is never promoted.
+      # DELETE both variables after your first /dashboard sign-in.
+      - key: BOOTSTRAP_ADMIN_PHONE
+        sync: false
+      - key: BOOTSTRAP_ADMIN_NAME
+        sync: false
+      # Optional: real SMS. Leave blank for first deploy and read OTP
+      # codes from this service's Logs instead.
+      - key: TERMII_API_KEY
+        sync: false
+      - key: TERMII_SENDER_ID
+        value: RouteFlow
+      # Optional: Paystack TEST keys (sk_test_... / pk_test_...).
+      # Leave blank for first deploy; card checkout then fails plainly
+      # and cash on delivery still works. Webhook URL to register in
+      # Paystack: https://routeflow-api.onrender.com/v1/payments/webhooks/paystack
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      # Optional: S3/R2 private bucket for photos/documents. Leave
+      # all blank for first deploy (local disk, lost on redeploy).
+      # Set access + secret together, plus bucket/region, and the
+      # endpoint for R2/S3-compatible storage. Blank bucket/region
+      # fall back to routeflow / us-east-1.
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+
+  - type: web
+    name: routeflow-web
+    runtime: node
+    plan: free
+    region: frankfurt
+    # No rootDir: package-lock.json lives at the repo root (npm
+    # workspaces), so npm ci must run there. `npm run build` at the
+    # root builds apps/web.
+    buildFilter:
+      paths:
+        - apps/web/**
+        - package.json
+        - package-lock.json
+        - render.yaml
+    buildCommand: npm ci && npm run build
+    startCommand: cd apps/web && npx next start -p $PORT
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # REQUIRED: bare API origin, NO /v1 suffix (the web code appends
+      # /v1/... itself) and no trailing slash.
+      # Example: https://routeflow-api.onrender.com
+      # Baked into the build: after changing it, use
+      # Manual Deploy -> Clear build cache & deploy.
+      - key: NEXT_PUBLIC_API_URL
+        sync: false

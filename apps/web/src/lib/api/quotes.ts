@@ -46,7 +46,7 @@ export class QuoteApiError extends Error {
 
 export const OUTSIDE_FCT_MESSAGE = "We only operate within Abuja (FCT).";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const TIMEOUT_MS = 4000;
 
 function serverMessage(body: unknown): string | null {
