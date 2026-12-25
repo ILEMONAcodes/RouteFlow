@@ -22,7 +22,7 @@ class PriceRule(Base):
     per_min_kobo: Mapped[int] = mapped_column(nullable=False)
     service_fee_kobo: Mapped[int] = mapped_column(nullable=False)
     minimum_kobo: Mapped[int] = mapped_column(nullable=False)
-    rounding_increment_kobo: Mapped[int] = mapped_column(nullable=False, default=50)
+    rounding_increment_kobo: Mapped[int] = mapped_column(nullable=False, default=5000)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     created_at: Mapped[created_at]
     updated_at: Mapped[updated_at]

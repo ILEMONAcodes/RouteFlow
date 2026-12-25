@@ -71,9 +71,12 @@ Before real riders use it, the rider app must be wrapped with Capacitor
 (with a background location plugin) or built natively. A service worker for
 offline PWA support is a planned step, not yet added.
 
-**Prototype data:** phase 1 UI uses clearly named mock data in
-`apps/web/src/lib/mock/` with realistic Abuja examples. Prototype prices are
-not real rates. Do not present mock figures as real business stats.
+**Prototype data:** the UI uses clearly named mock data in
+`apps/web/src/lib/mock/` with realistic Abuja examples. Booking prices come
+from `POST /v1/pricing/quotes` when the API is running and fall back to
+labelled example prices when it is not. The default rates behind the quote
+endpoint are placeholder examples, not real rates, until the owner sets
+`price_rules`. Do not present mock figures as real business stats.
 
 ## 4. Structure
 
@@ -89,7 +92,7 @@ apps/
     app/           / (customer + rider PWA), /dashboard
     features/      dispatch (DispatchApp, Dashboard)
     components/    Logo, AbujaMap
-    lib/           money, mock/
+    lib/           money, api/ (quote client), mock/
 ```
 
 Backend code calls the rider a `courier` for clarity; UI copy says rider.

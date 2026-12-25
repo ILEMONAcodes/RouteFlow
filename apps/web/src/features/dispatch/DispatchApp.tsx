@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -38,6 +38,7 @@ import {
 import { Logo, LogoMark } from "@/components/Logo";
 import { AbujaMap } from "@/components/AbujaMap";
 import { formatKobo } from "@/lib/money";
+import { useLiveQuote } from "@/lib/api/useLiveQuote";
 import {
   ITEM_TYPES,
   LANDMARKS,
@@ -46,7 +47,6 @@ import {
   RIDER,
   RIDER_REQUESTS,
   VEHICLES,
-  quoteFor,
   type PaymentType,
   type RiderRequest,
   type VehicleType,
@@ -221,10 +221,14 @@ export default function DispatchApp() {
   const [progress, setProgress] = useState(0);
   const [rating, setRating] = useState(0);
 
-  const quote = useMemo(
-    () => quoteFor(pickup || "Wuse", dropoff || "Gwarimpa", vehicle),
-    [pickup, dropoff, vehicle]
-  );
+  const liveQuote = useLiveQuote({
+    pickup,
+    dropoff,
+    vehicle,
+    speed: scheduled ? "scheduled" : "standard",
+    enabled: mode === "customer" && ["booking", "details", "summary"].includes(stage),
+  });
+  const quote = liveQuote.quote;
 
   useEffect(() => {
     const on = () => setOffline(false);
@@ -277,6 +281,8 @@ export default function DispatchApp() {
     if (!dropoff.trim()) return setRouteError("Tell us where it is going. A landmark is fine, for example Banex or Berger.");
     if (pickup.trim().toLowerCase() === dropoff.trim().toLowerCase())
       return setRouteError("Pickup and delivery places look the same. Please check them.");
+    if (liveQuote.isOutsideFct)
+      return setRouteError("We only operate within Abuja (FCT).");
     setRouteError("");
     setStage("details");
   };
@@ -720,10 +726,13 @@ export default function DispatchApp() {
               <div className="absolute left-4 top-4 rounded-full bg-white/95 px-3.5 py-2 shadow-card">
                 <Logo size={24} wordmarkClassName="text-base" />
               </div>
-              {dropoff && (
+              {dropoff && !liveQuote.isOutsideFct && (
                 <div className="absolute bottom-9 right-4 rounded-2xl bg-white px-3.5 py-2.5 shadow-card animate-pop-in">
                   <p className="tnum text-sm font-bold text-ink">{quote.distanceKm.toFixed(1)} km</p>
-                  <p className="text-xs text-muted-light">About {quote.etaMins[0]}-{quote.etaMins[1]} mins</p>
+                  <p className="text-xs text-muted-light">
+                    About {quote.etaMins[0]}-{quote.etaMins[1]} mins
+                    {liveQuote.isUpdating ? " · updating price…" : ""}
+                  </p>
                 </div>
               )}
             </div>
@@ -816,7 +825,7 @@ export default function DispatchApp() {
                       <div className="grid grid-cols-3 gap-2.5">
                         {VEHICLES.map((v) => {
                           const selected = vehicle === v.id;
-                          const price = quoteFor(pickup || "Wuse", dropoff || "Gwarimpa", v.id).totalKobo;
+                          const price = liveQuote.vehiclePrices[v.id];
                           return (
                             <button
                               key={v.id}
@@ -831,15 +840,26 @@ export default function DispatchApp() {
                             >
                               <span className={selected ? "text-teal" : "text-muted-light"}>{vehicleIcon(v.id)}</span>
                               <span className="mt-2 block text-sm font-bold">{v.label}</span>
-                              <span className="tnum block text-sm font-semibold">{formatKobo(price)}</span>
+                              <span className="tnum block text-sm font-semibold">{liveQuote.isOutsideFct ? "—" : formatKobo(price)}</span>
                             </button>
                           );
                         })}
                       </div>
-                      <p className="helper">{VEHICLES.find((v) => v.id === vehicle)?.note}. Price updates as you type.</p>
+                      <p className="helper" aria-live="polite">
+                        {liveQuote.isOutsideFct
+                          ? "We only operate within Abuja (FCT)."
+                          : liveQuote.isUpdating
+                            ? "Updating price…"
+                            : (liveQuote.note ??
+                              `${VEHICLES.find((v) => v.id === vehicle)?.note}. ${
+                                liveQuote.source === "live"
+                                  ? "Live price, no hidden charges."
+                                  : "Price updates as you type."
+                              }`)}
+                      </p>
                     </fieldset>
 
-                    <button type="button" className="btn-primary mt-6" onClick={submitRoute}>
+                    <button type="button" className="btn-primary mt-6" onClick={submitRoute} disabled={liveQuote.isOutsideFct}>
                       Next: parcel details
                     </button>
                     <p className="helper mt-3 text-center">We only operate within Abuja (FCT).</p>
@@ -1007,8 +1027,20 @@ export default function DispatchApp() {
                       onChange={(e) => setPhotoName(e.target.files?.[0]?.name ?? "")}
                     />
 
-                    <button type="button" className="btn-primary mt-6" onClick={submitDetails}>
-                      See price · <Price kobo={quote.totalKobo} />
+                    {liveQuote.note && (
+                      <p className="helper mt-5 text-center" aria-live="polite">{liveQuote.note}</p>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-primary mt-6"
+                      onClick={submitDetails}
+                      disabled={liveQuote.isOutsideFct}
+                    >
+                      {liveQuote.isOutsideFct ? (
+                        "We only operate within Abuja (FCT)."
+                      ) : (
+                        <>See price · <Price kobo={quote.totalKobo} /></>
+                      )}
                     </button>
                   </div>
                 </>
@@ -1050,18 +1082,43 @@ export default function DispatchApp() {
                     <dl className="mt-3 space-y-2.5 text-sm">
                       <div className="flex justify-between"><dt className="text-muted-light">{VEHICLES.find((v) => v.id === vehicle)?.label} base fee</dt><dd className="tnum font-semibold">{formatKobo(quote.baseKobo)}</dd></div>
                       <div className="flex justify-between"><dt className="text-muted-light">Distance · {quote.distanceKm.toFixed(1)} km</dt><dd className="tnum font-semibold">{formatKobo(quote.distanceKobo)}</dd></div>
+                      {quote.timeKobo !== 0 && (
+                        <div className="flex justify-between"><dt className="text-muted-light">Time</dt><dd className="tnum font-semibold">{formatKobo(quote.timeKobo)}</dd></div>
+                      )}
+                      {quote.minimumAdjustmentKobo !== 0 && (
+                        <div className="flex justify-between"><dt className="text-muted-light">Minimum fare adjustment</dt><dd className="tnum font-semibold">{formatKobo(quote.minimumAdjustmentKobo)}</dd></div>
+                      )}
                       <div className="flex justify-between"><dt className="text-muted-light">Service fee</dt><dd className="tnum font-semibold">{formatKobo(quote.serviceKobo)}</dd></div>
+                      {quote.roundingAdjustmentKobo !== 0 && (
+                        <div className="flex justify-between"><dt className="text-muted-light">Rounded to nearest ₦50</dt><dd className="tnum font-semibold">{quote.roundingAdjustmentKobo > 0 ? "+" : "−"}{formatKobo(Math.abs(quote.roundingAdjustmentKobo))}</dd></div>
+                      )}
                       <div className="flex justify-between border-t border-teal-input pt-3 text-base font-bold">
                         <dt>Total</dt><dd><Price kobo={quote.totalKobo} /></dd>
                       </div>
                     </dl>
                     <p className="mt-3 flex items-center gap-2 rounded-2xl bg-teal-mint px-4 py-3 text-sm font-semibold text-teal-deep">
                       <ShieldCheck size={20} weight="bold" className="shrink-0" aria-hidden />
-                      No hidden charges. This is the full price.
+                      {liveQuote.isOutsideFct
+                        ? "We only operate within Abuja (FCT)."
+                        : liveQuote.isUpdating
+                          ? "Updating price…"
+                          : (liveQuote.note ?? "No hidden charges. This is the full price.")}
                     </p>
 
-                    <button type="button" className="btn-primary mt-6" onClick={requestRider}>
-                      {scheduled ? "Book scheduled delivery" : "Request rider"} · <Price kobo={quote.totalKobo} />
+                    <button
+                      type="button"
+                      className="btn-primary mt-6"
+                      onClick={requestRider}
+                      disabled={liveQuote.isOutsideFct}
+                    >
+                      {liveQuote.isOutsideFct ? (
+                        "We only operate within Abuja (FCT)."
+                      ) : (
+                        <>
+                          {scheduled ? "Book scheduled delivery" : "Request rider"} ·{" "}
+                          <Price kobo={quote.totalKobo} />
+                        </>
+                      )}
                     </button>
                     <p className="helper mt-3 text-center">
                       About {quote.etaMins[0]}-{quote.etaMins[1]} mins after pickup. You can cancel free before a rider accepts.

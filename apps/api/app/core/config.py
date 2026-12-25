@@ -50,13 +50,6 @@ class Settings(BaseSettings):
     commission_percentage: float = 0.20
     courier_debt_limit_kobo: int = 50000
 
-    price_base_kobo: int = 500
-    price_per_km_kobo: int = 200
-    price_per_min_kobo: int = 50
-    price_service_fee_kobo: int = 100
-    price_minimum_kobo: int = 800
-    price_rounding_increment_kobo: int = 50
-
 
 @lru_cache
 def get_settings() -> Settings:

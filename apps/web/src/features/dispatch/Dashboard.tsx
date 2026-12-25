@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CalendarBlank,
@@ -24,6 +24,7 @@ import {
 import { Logo } from "@/components/Logo";
 import { AbujaMap } from "@/components/AbujaMap";
 import { formatKobo } from "@/lib/money";
+import { useLiveQuote } from "@/lib/api/useLiveQuote";
 import {
   DASHBOARD_JOBS,
   DASHBOARD_RIDERS,
@@ -32,7 +33,6 @@ import {
   STATUS_LABEL,
   VEHICLES,
   WALLET_LEDGER,
-  quoteFor,
   type DashboardJob,
   type JobStatus,
   type VehicleType,
@@ -125,10 +125,14 @@ export default function Dashboard() {
     cod: "",
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
-  const formQuote = useMemo(
-    () => quoteFor(form.pickup || "Wuse", form.dropoff || "Gwarimpa", form.vehicle),
-    [form.pickup, form.dropoff, form.vehicle]
-  );
+  const liveQuote = useLiveQuote({
+    pickup: form.pickup,
+    dropoff: form.dropoff,
+    vehicle: form.vehicle,
+    speed: "standard",
+    enabled: drawerOpen,
+  });
+  const formQuote = liveQuote.quote;
 
   const selected = jobs.find((j) => j.id === selectedId) ?? jobs[0];
 
@@ -183,6 +187,7 @@ export default function Dashboard() {
     if (!form.dropoff.trim()) errors.dropoff = "Add where it is going.";
     if (form.receiver.trim().length < 2) errors.receiver = "Add the receiver name.";
     if (form.phone.replace(/\D/g, "").length < 10) errors.phone = "Add a valid receiver phone number.";
+    if (liveQuote.isOutsideFct) errors.dropoff = "We only operate within Abuja (FCT).";
     setFormErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
@@ -618,7 +623,7 @@ export default function Dashboard() {
           </nav>
           <p className="mt-6 flex items-center gap-2 text-xs text-muted-light">
             <CalendarBlank size={16} aria-hidden />
-            Phase 1 prototype: jobs, riders, and prices are example data. Live updates simulate WebSocket events.
+            Prototype: jobs and riders are example data; create-delivery pricing uses the live quote API when it is running. Live updates simulate WebSocket events.
             <User size={16} aria-hidden className="ml-2" /> Signed in as Adaeze Pharmacy.
           </p>
         </main>
@@ -750,14 +755,25 @@ export default function Dashboard() {
               <div className="mt-6 rounded-3xl bg-teal-soft p-5">
                 <dl className="space-y-2 text-sm">
                   <div className="flex justify-between"><dt className="text-muted-light">Distance</dt><dd className="tnum font-semibold">{formQuote.distanceKm.toFixed(1)} km · about {formQuote.etaMins[0]}-{formQuote.etaMins[1]} mins</dd></div>
-                  <div className="flex justify-between"><dt className="text-muted-light">Base + distance + service</dt><dd className="tnum font-semibold">{formatKobo(formQuote.baseKobo + formQuote.distanceKobo + formQuote.serviceKobo)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-muted-light">Base + distance + service</dt><dd className="tnum font-semibold">{formatKobo(formQuote.baseKobo + formQuote.distanceKobo + formQuote.timeKobo + formQuote.minimumAdjustmentKobo + formQuote.serviceKobo + formQuote.roundingAdjustmentKobo)}</dd></div>
                   <div className="flex justify-between border-t border-teal-mint pt-2.5 text-base font-bold"><dt>Total delivery fee</dt><dd className="tnum">{formatKobo(formQuote.totalKobo)}</dd></div>
                 </dl>
               </div>
-              <button type="submit" className="btn-primary mt-5">
-                Create delivery · {formatKobo(formQuote.totalKobo)}
+              <button type="submit" className="btn-primary mt-5" disabled={liveQuote.isOutsideFct}>
+                {liveQuote.isOutsideFct
+                  ? "We only operate within Abuja (FCT)."
+                  : `Create delivery · ${formatKobo(formQuote.totalKobo)}`}
               </button>
-              <p className="helper mt-3 text-center">Prototype pricing. Final rates come from the API quote endpoint.</p>
+              <p className="helper mt-3 text-center" aria-live="polite">
+                {liveQuote.isOutsideFct
+                  ? "We only operate within Abuja (FCT)."
+                  : liveQuote.isUpdating
+                    ? "Updating price…"
+                    : (liveQuote.note ??
+                      (liveQuote.source === "live"
+                        ? "Live price from the quote API. Rates are placeholder examples until real rates are set."
+                        : "Example pricing."))}
+              </p>
             </form>
           </aside>
         </div>

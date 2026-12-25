@@ -9,7 +9,7 @@ class PriceRuleCreate(BaseModel):
     per_min_kobo: int = Field(..., ge=0)
     service_fee_kobo: int = Field(..., ge=0)
     minimum_kobo: int = Field(..., ge=0)
-    rounding_increment_kobo: int = Field(50, ge=1)
+    rounding_increment_kobo: int = Field(5000, ge=1)
 
 
 class PriceRuleUpdate(BaseModel):
@@ -52,3 +52,12 @@ class QuoteResponse(BaseModel):
     speed: str
     selected_price_kobo: int
     prices: dict[str, int]
+    # Breakdown for the selected vehicle. base + distance + time +
+    # minimum_adjustment + service_fee + rounding_adjustment always equals
+    # selected_price_kobo, so the customer breakdown adds up exactly.
+    base_kobo: int
+    distance_kobo: int
+    time_kobo: int = 0
+    minimum_adjustment_kobo: int = 0
+    service_fee_kobo: int
+    rounding_adjustment_kobo: int = 0

@@ -19,7 +19,6 @@ from app.models import (
     DeliveryStatus,
     PackageType,
     PaymentMethod,
-    ServiceArea,
     User,
     UserRole,
     VehicleType,
@@ -78,8 +77,8 @@ class DeliveryService:
             if existing:
                 return await self._build_response(existing)
 
-        await self._validate_service_area(data.pickup_lat, data.pickup_lng)
-        await self._validate_service_area(data.dropoff_lat, data.dropoff_lng)
+        await self.pricing.validate_service_area(data.pickup_lat, data.pickup_lng)
+        await self.pricing.validate_service_area(data.dropoff_lat, data.dropoff_lng)
 
         customer = await self.db.get(User, customer_id)
         if not customer or customer.role != UserRole.CUSTOMER:
@@ -88,14 +87,16 @@ class DeliveryService:
         if await self._get_active_delivery_for_customer(customer_id):
             raise ValueError("Customer already has an active delivery")
 
-        distance_km, duration_min, route_geometry = await self._get_route(
+        distance_km, duration_min, route_geometry = await self.pricing.get_route(
             data.pickup_lat, data.pickup_lng, data.dropoff_lat, data.dropoff_lng
         )
         vehicle_type = VehicleType(data.vehicle_type)
-        price_estimate = await self.pricing.calculate_price(
+        breakdown = await self.pricing.calculate_breakdown(
             vehicle_type, distance_km, duration_min
         )
-        service_fee = await self.pricing.get_service_fee(vehicle_type)
+        # Stored separately; estimate + service fee is the quoted total.
+        price_estimate = breakdown.total_kobo - breakdown.service_fee_kobo
+        service_fee = breakdown.service_fee_kobo
 
         delivery = Delivery(
             customer_id=customer_id,
@@ -401,29 +402,6 @@ class DeliveryService:
     async def _store_idempotency(self, key: str, delivery_id: UUID):
         redis = await get_redis()
         await redis.setex(f"idempotency:{key}", 3600, str(delivery_id))
-
-    async def _validate_service_area(self, lat: float, lng: float):
-        result = await self.db.execute(
-            select(ServiceArea).where(ServiceArea.is_active == True).limit(1)  # noqa: E712
-        )
-        area = result.scalars().first()
-        if not area:
-            return
-        from geoalchemy2.functions import ST_Contains, ST_MakePoint, ST_SetSRID
-
-        contains = await self.db.execute(
-            select(ST_Contains(area.boundary, ST_SetSRID(ST_MakePoint(lng, lat), 4326)))
-        )
-        if not contains.scalar():
-            raise ValueError("We only operate within Abuja (FCT).")
-
-    async def _get_route(
-        self, pickup_lat: float, pickup_lng: float, dropoff_lat: float, dropoff_lng: float
-    ) -> tuple[float, int, dict]:
-        return 5.0, 15, {
-            "type": "LineString",
-            "coordinates": [[pickup_lng, pickup_lat], [dropoff_lng, dropoff_lat]],
-        }
 
     async def _build_response(self, delivery: Delivery) -> DeliveryResponse:
         courier_info = None
