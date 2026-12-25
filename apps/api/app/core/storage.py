@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Any, Protocol
 
-from app.core.config import Settings, get_settings
+from app.core.config import DEV_CONVENIENCE_ENVIRONMENTS, Settings, get_settings
 
 # deliveries/{uuid}/{parcel|pickup|proof}/{32 hex}.{jpg|png|webp}
 PHOTO_KEY_PATTERN = re.compile(
@@ -196,9 +196,11 @@ def get_storage(settings: Settings | None = None, client: Any = None) -> FileSto
             "File storage is not set up correctly. Set both S3_ACCESS_KEY "
             "and S3_SECRET_KEY, or neither for local development storage."
         )
-    if settings.environment == "production":
+    if settings.environment not in DEV_CONVENIENCE_ENVIRONMENTS:
         raise StorageError(
             "File storage is not set up. Set S3_ACCESS_KEY and "
             "S3_SECRET_KEY before accepting uploads in production."
         )
+    # Development/staging only: local disk. On a hosted staging service
+    # this is ephemeral — files vanish on restart or redeploy.
     return LocalFileStorage(settings.upload_dir)

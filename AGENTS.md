@@ -112,8 +112,8 @@ without Redis; 429 + `Retry-After`): OTP request 10/hour/IP, OTP verify
 120/minute/user+IP, webhook flood cap 600/minute/IP. `TRUST_PROXY` makes
 the first `X-Forwarded-For` entry the client IP and is only safe behind
 a trusted proxy that overwrites that header. CORS origins come from
-`CORS_ORIGINS` (localhost defaults in development; production requires
-explicit origins and rejects `*`). Production boot refuses a
+`CORS_ORIGINS` (localhost defaults in development; hosted staging and
+production require explicit origins and reject `*`). Production boot refuses a
 missing/short/placeholder `SECRET_KEY`, unset/wildcard/invalid
 `CORS_ORIGINS`, or detectable default `DATABASE_URL` credentials, and
 warns (log only) when Termii/Paystack/S3 are unset. Cancelled paid
@@ -285,9 +285,23 @@ through Redis so more than one API instance works.
   signed links (S3) or the authenticated local file endpoint (owner/admin
   for documents; booking customer/assigned rider/admin for photos).
   Malformed/traversal keys are rejected before touching disk.
-- Admin accounts come only from `scripts/create_admin.py`. Admin OTP
-  sign-in works only for an existing active admin; other numbers get a
-  generic response with no SMS and no usable code (no enumeration).
+- Admin accounts come only from `scripts/create_admin.py`, or on
+  shell-less hosts from `BOOTSTRAP_ADMIN_PHONE`/`BOOTSTRAP_ADMIN_NAME`
+  on first boot (creates the admin only if no user has that number,
+  never promotes an existing customer/courier, logs the number masked;
+  remove the variables after first sign-in). Admin OTP sign-in works
+  only for an existing active admin; other numbers get a generic
+  response with no SMS and no usable code (no enumeration).
+- Staging deploys to Render from `render.yaml` (see `DEPLOY.md`):
+  free web/API/Postgres/Redis in Frankfurt, `ENVIRONMENT=staging`.
+  Staging is test data only — OTP codes print to the API log without
+  Termii keys, uploads on local disk vanish on redeploy without S3,
+  free Postgres is deleted after 30+14 days. Web and API are
+  different sites there, so staging needs `COOKIE_SAMESITE=none`
+  (forces Secure) and explicit `CORS_ORIGINS`; hosted environments
+  (staging/production) refuse to boot without explicit CORS.
+  `DATABASE_URL` accepts hosted `postgres://`/`postgresql://` URLs
+  (normalized to asyncpg, `sslmode` translated to `ssl`).
 - Customers see rider photo, name, plate, vehicle and colour before pickup.
 - Share-tracking links expire. Support contact is reachable from tracking.
 - Never log OTPs, tokens, card data or ID numbers. Secrets come from the

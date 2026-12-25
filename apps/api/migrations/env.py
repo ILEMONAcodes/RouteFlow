@@ -21,7 +21,9 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# get_settings() normalizes hosted postgres:// URLs to asyncpg.
+# Escape % for configparser interpolation (passwords may contain it).
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

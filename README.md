@@ -529,6 +529,23 @@ A browser cannot reliably send location while the screen is off, so before
 real riders rely on it, the rider app needs a Capacitor/native wrapper with
 background location.
 
+## Deploy (staging)
+
+One-click staging on Render, no local Docker: create a Render account,
+**New → Blueprint**, connect this repo, fill the prompted variables.
+[`render.yaml`](render.yaml) creates the web app, API, Postgres, and
+Redis on free plans in Frankfurt; [`DEPLOY.md`](DEPLOY.md) has the
+variable table, first sign-in steps (OTP codes are read from the API
+logs in staging — no SMS yet), a test checklist, and troubleshooting.
+
+Staging is a test deployment, not production: free services sleep
+after ~15 minutes idle, the free Postgres is deleted after 30 days
+(+14 grace), uploads on local disk vanish on redeploy until S3/R2 is
+configured, and anyone with API log access can read OTP codes. The
+first admin is created from `BOOTSTRAP_ADMIN_PHONE`/`BOOTSTRAP_ADMIN_NAME`
+on first boot (free tier has no shell); delete those variables after
+the first dashboard sign-in.
+
 ## Before public launch
 
 ### Configuration that must be set (API `.env` / deployment secrets)

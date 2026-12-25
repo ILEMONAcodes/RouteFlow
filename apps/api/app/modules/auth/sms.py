@@ -2,6 +2,8 @@ from typing import Protocol
 
 import httpx
 
+from app.core.config import DEV_CONVENIENCE_ENVIRONMENTS
+
 SEND_FAILED_MESSAGE = "We could not send the code. Try again."
 _HTTP_ERROR_STATUS = 400
 
@@ -62,7 +64,10 @@ class TermiiSmsSender:
 
 
 class DevSmsSender:
-    """Local development only: prints the code so sign-in can be tested."""
+    """Development/staging only: prints the code so sign-in can be
+    tested without an SMS provider. Never used in production — anyone
+    with API log access can read these codes, so staging is test data
+    only until Termii keys are configured."""
 
     async def send_otp(self, phone: str, code: str) -> None:
         print(f"[DEV] OTP for {phone}: {code}")  # noqa: T201
@@ -82,6 +87,6 @@ def get_sms_sender(settings) -> SmsSender:
             sender_id=settings.termii_sender_id,
             app_name=settings.app_name,
         )
-    if settings.environment != "production":
+    if settings.environment in DEV_CONVENIENCE_ENVIRONMENTS:
         return DevSmsSender()
     return UnconfiguredSmsSender()

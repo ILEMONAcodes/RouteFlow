@@ -8,7 +8,7 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, ValidationError
 
-from app.core.config import get_settings
+from app.core.config import HOSTED_ENVIRONMENTS, Settings, get_settings
 
 settings = get_settings()
 
@@ -78,20 +78,51 @@ async def get_current_user_token(token: Annotated[str | None, Depends(oauth2_sch
     return token_data
 
 
-def set_refresh_token_cookie(response: Response, refresh_token: str) -> None:
+def refresh_cookie_attributes(
+    cookie_settings: Settings | None = None,
+) -> dict[str, bool | str]:
+    """SameSite/Secure pair for the refresh cookie.
+
+    SameSite=None is the only way the browser sends the cookie when web
+    and API are different sites (staging on two *.onrender.com
+    subdomains), and browsers require Secure with it. Hosted
+    environments are https-only, so Secure is on there regardless;
+    local development over http keeps Secure off unless SameSite=None
+    forces it.
+    """
+    active = cookie_settings or settings
+    samesite = active.cookie_samesite
+    secure = samesite == "none" or active.environment in HOSTED_ENVIRONMENTS
+    return {"secure": secure, "samesite": samesite}
+
+
+def set_refresh_token_cookie(
+    response: Response,
+    refresh_token: str,
+    cookie_settings: Settings | None = None,
+) -> None:
+    active = cookie_settings or settings
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
         httponly=True,
-        secure=settings.environment == "production",
-        samesite="lax",
-        max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
+        max_age=active.refresh_token_expire_days * 24 * 60 * 60,
         path="/",
+        **refresh_cookie_attributes(active),
     )
 
 
-def clear_refresh_token_cookie(response: Response) -> None:
-    response.delete_cookie(key="refresh_token", path="/", httponly=True, secure=settings.environment == "production", samesite="lax")
+def clear_refresh_token_cookie(
+    response: Response,
+    cookie_settings: Settings | None = None,
+) -> None:
+    # Attributes must match the set cookie or the browser keeps it.
+    response.delete_cookie(
+        key="refresh_token",
+        path="/",
+        httponly=True,
+        **refresh_cookie_attributes(cookie_settings),
+    )
 
 
 def get_refresh_token_from_cookie(request: Request) -> str | None:

@@ -1,13 +1,59 @@
 import logging
 from functools import lru_cache
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CORS_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000")
+# Hosted environments serve the web app and API from different origins,
+# so localhost CORS defaults are useless there and explicit origins are
+# required at boot. Development/test keep the localhost defaults.
+HOSTED_ENVIRONMENTS = ("staging", "production")
+# Environments where developer conveniences are allowed: OTP codes in
+# the API log instead of SMS, and uploads on local disk. Anything else
+# (including a typo) fails safe like production.
+DEV_CONVENIENCE_ENVIRONMENTS = ("development", "staging", "test")
+COOKIE_SAMESITE_VALUES = ("lax", "none", "strict")
+# libpq sslmode values asyncpg understands as its `ssl` parameter.
+_ASYNCPG_SSL_MODES = ("disable", "prefer", "require", "verify-ca", "verify-full")
+
+
+def normalize_database_url(url: str) -> str:
+    """Make a hosted Postgres URL usable by the asyncpg driver.
+
+    Render (and most hosts) supply ``postgres://`` or ``postgresql://``
+    connection strings, which SQLAlchemy would hand to the sync psycopg2
+    driver. Rewrite the scheme to ``postgresql+asyncpg://`` and translate
+    libpq's ``sslmode`` query parameter to asyncpg's ``ssl``. Other query
+    parameters and the credentials/host part are preserved exactly.
+    Non-Postgres URLs pass through untouched.
+    """
+    if not url:
+        return url
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgres", "postgresql", "postgresql+asyncpg"):
+        return url
+    params = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key == "sslmode":
+            if value in _ASYNCPG_SSL_MODES:
+                params.append(("ssl", value))
+            # Unknown sslmode values are dropped rather than passed to
+            # asyncpg, which would reject the whole connection.
+        else:
+            params.append((key, value))
+    return urlunsplit(
+        (
+            "postgresql+asyncpg",
+            parts.netloc,
+            parts.path,
+            urlencode(params),
+            parts.fragment,
+        )
+    )
 _PLACEHOLDER_SECRET_MARKERS = (
     "your-super-secret",
     "change-me",
@@ -59,6 +105,22 @@ class Settings(BaseSettings):
     # X-Forwarded-For. With no proxy, clients can spoof that header to
     # dodge IP rate limits.
     trust_proxy: bool = False
+    # Refresh-cookie SameSite policy. "lax" fits local development and
+    # same-site production domains. When web and API live on different
+    # sites (e.g. two *.onrender.com subdomains in staging) the browser
+    # only sends the cookie cross-site with "none", which also forces
+    # Secure. See app/core/security.py.
+    cookie_samesite: str = "lax"
+    # First-boot admin for hosts with no shell (Render free tier): when
+    # set, startup creates an admin with this phone if no user has it.
+    # An existing customer/courier is never promoted. Remove both
+    # variables after the first successful admin sign-in.
+    bootstrap_admin_phone: str | None = None
+    bootstrap_admin_name: str | None = None
+    # Seed the bundled approximate FCT polygon into PostGIS on startup
+    # (idempotent). The same polygon is checked in code until seeded,
+    # so this is belt-and-braces for hosted staging.
+    seed_fct_polygon: bool = False
 
     # Rate limits (fixed windows; see app/core/rate_limit.py).
     rate_limit_otp_request_per_hour: int = Field(default=10, ge=1)
@@ -103,12 +165,67 @@ class Settings(BaseSettings):
     # below -limit cannot go online or accept until they remit.
     courier_debt_limit_kobo: int = Field(default=2_000_000, ge=0)
 
+    @field_validator("database_url", mode="after")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        return normalize_database_url(value)
+
+    @field_validator("cookie_samesite", mode="after")
+    @classmethod
+    def _validate_cookie_samesite(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized not in COOKIE_SAMESITE_VALUES:
+            raise ValueError(
+                "COOKIE_SAMESITE must be one of: "
+                + ", ".join(COOKIE_SAMESITE_VALUES)
+                + "."
+            )
+        return normalized
+
+    @field_validator(
+        "termii_api_key",
+        "paystack_secret_key",
+        "paystack_public_key",
+        "paystack_webhook_secret",
+        "map_api_key",
+        "map_style_url",
+        "s3_endpoint",
+        "s3_access_key",
+        "s3_secret_key",
+        "fct_boundary_geojson",
+        "bootstrap_admin_phone",
+        "bootstrap_admin_name",
+        "cors_origins",
+        mode="after",
+    )
+    @classmethod
+    def _blank_optional_is_unset(cls, value: str | None) -> str | None:
+        # Hosted dashboards (Render sync:false prompts) leave unset
+        # variables as empty strings. An empty optional setting must
+        # behave as unset, not as a configured empty credential.
+        if value is not None and not value.strip():
+            return None
+        return value
+
+    @field_validator("termii_sender_id", "public_web_url", "s3_bucket", "s3_region", mode="after")
+    @classmethod
+    def _blank_defaulted_keeps_default(cls, value: str, info: ValidationInfo) -> str:
+        defaults = {
+            "termii_sender_id": "RouteFlow",
+            "public_web_url": "http://localhost:3000",
+            "s3_bucket": "routeflow",
+            "s3_region": "us-east-1",
+        }
+        if not (value or "").strip():
+            return defaults[info.field_name]
+        return value
+
 
 def parse_cors_origins(settings: Settings) -> list[str]:
-    """Explicit CORS origins; localhost defaults only outside production."""
+    """Explicit CORS origins; localhost defaults only in development."""
     raw = (settings.cors_origins or "").strip()
     if not raw:
-        if settings.environment == "production":
+        if settings.environment in HOSTED_ENVIRONMENTS:
             return []
         return list(DEFAULT_CORS_ORIGINS)
     origins: list[str] = []
@@ -164,10 +281,12 @@ def production_config_problems(settings: Settings) -> tuple[list[str], list[str]
         errors.append(str(exc))
         origins = []
         cors_invalid = True
-    if settings.environment == "production" and not origins and not cors_invalid:
+    if settings.environment in HOSTED_ENVIRONMENTS and not origins and not cors_invalid:
         errors.append(
-            "CORS_ORIGINS is not set. List the production web origin(s) "
-            "explicitly, for example https://app.example.com."
+            "CORS_ORIGINS is not set. List the web origin(s) explicitly, "
+            "for example https://routeflow-web.onrender.com in staging or "
+            "https://app.example.com in production. Localhost defaults "
+            "only apply in development."
         )
 
     if settings.environment == "production":
@@ -198,7 +317,48 @@ def production_config_problems(settings: Settings) -> tuple[list[str], list[str]
                 "PUBLIC_WEB_URL is not a public https origin; Paystack "
                 "callback redirects will not reach real customers."
             )
+    warnings.extend(_staging_warnings(settings))
     return errors, warnings
+
+
+def _staging_warnings(settings: Settings) -> list[str]:
+    if settings.environment != "staging":
+        return []
+    warnings = []
+    if not settings.termii_api_key:
+        warnings.append(
+            "Staging without TERMII_API_KEY: OTP codes are printed "
+            "to the API log instead of sent by SMS. Anyone with log "
+            "access can sign in as any number — test data only."
+        )
+    if not (settings.s3_access_key and settings.s3_secret_key):
+        warnings.append(
+            "Staging without S3 credentials: photos/documents go to "
+            "local disk and are lost on restart or redeploy."
+        )
+    return warnings
+
+
+def startup_summary(settings: Settings) -> str:
+    """One log line describing the deployment mode. No secret values."""
+    if settings.termii_api_key:
+        sms_mode = "termii"
+    elif settings.environment in DEV_CONVENIENCE_ENVIRONMENTS:
+        sms_mode = "dev-log (codes printed to API log)"
+    else:
+        sms_mode = "unconfigured (OTP requests will fail)"
+    if settings.s3_access_key and settings.s3_secret_key:
+        storage_mode = "s3"
+    elif settings.environment in DEV_CONVENIENCE_ENVIRONMENTS:
+        storage_mode = "local-ephemeral (lost on restart/redeploy)"
+    else:
+        storage_mode = "unconfigured (uploads refused)"
+    paystack_mode = "configured" if settings.paystack_secret_key else "not configured"
+    return (
+        f"environment={settings.environment} sms={sms_mode} "
+        f"storage={storage_mode} paystack={paystack_mode} "
+        f"cookie_samesite={settings.cookie_samesite}"
+    )
 
 
 @lru_cache
