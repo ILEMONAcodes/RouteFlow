@@ -4,11 +4,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import FareRule, ServiceArea, VehicleCategory
+from app.models import PriceRule, ServiceArea, VehicleType
 from app.modules.pricing.schemas import (
-    FareRuleCreate,
-    FareRuleResponse,
-    FareRuleUpdate,
+    PriceRuleCreate,
+    PriceRuleResponse,
+    PriceRuleUpdate,
     QuoteRequest,
     QuoteResponse,
 )
@@ -20,28 +20,28 @@ class PricingService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def calculate_fare(self, category: VehicleCategory, distance_km: float, duration_min: int) -> int:
-        rule = await self._get_active_rule(category)
+    async def calculate_price(self, vehicle_type: VehicleType, distance_km: float, duration_min: int) -> int:
+        rule = await self._get_active_rule(vehicle_type)
         if not rule:
-            rule = await self._get_default_rule(category)
+            rule = await self._get_default_rule(vehicle_type)
 
         base = rule.base_kobo
         per_km = rule.per_km_kobo
         per_min = rule.per_min_kobo
 
-        fare = base + int(Decimal(str(per_km)) * Decimal(str(distance_km))) + (per_min * duration_min)
-        fare = max(fare, rule.minimum_kobo)
+        price = base + int(Decimal(str(per_km)) * Decimal(str(distance_km))) + (per_min * duration_min)
+        price = max(price, rule.minimum_kobo)
 
         increment = rule.rounding_increment_kobo
-        fare = ((fare + increment // 2) // increment) * increment
+        price = ((price + increment // 2) // increment) * increment
 
-        return fare
+        return price
 
-    async def get_booking_fee(self, category: VehicleCategory) -> int:
-        rule = await self._get_active_rule(category)
+    async def get_service_fee(self, vehicle_type: VehicleType) -> int:
+        rule = await self._get_active_rule(vehicle_type)
         if not rule:
-            rule = await self._get_default_rule(category)
-        return rule.booking_fee_kobo
+            rule = await self._get_default_rule(vehicle_type)
+        return rule.service_fee_kobo
 
     async def get_quote(self, data: QuoteRequest) -> QuoteResponse:
         await self._validate_service_area(data.pickup_lat, data.pickup_lng)
@@ -51,63 +51,66 @@ class PricingService:
             data.pickup_lat, data.pickup_lng, data.dropoff_lat, data.dropoff_lng
         )
 
-        fares = {}
-        for category in VehicleCategory:
-            fare = await self.calculate_fare(category, distance_km, duration_min)
-            booking_fee = await self.get_booking_fee(category)
-            fares[category.value] = fare + booking_fee
+        prices = {}
+        for vehicle_type in VehicleType:
+            price = await self.calculate_price(vehicle_type, distance_km, duration_min)
+            service_fee = await self.get_service_fee(vehicle_type)
+            prices[vehicle_type.value] = price + service_fee
 
         return QuoteResponse(
             distance_km=distance_km,
             duration_min=duration_min,
-            fares=fares,
+            vehicle_type=data.vehicle_type,
+            speed=data.speed,
+            selected_price_kobo=prices[data.vehicle_type],
+            prices=prices,
         )
 
-    async def create_fare_rule(self, data: FareRuleCreate) -> FareRuleResponse:
-        rule = FareRule(
-            category=VehicleCategory(data.category),
+    async def create_price_rule(self, data: PriceRuleCreate) -> PriceRuleResponse:
+        rule = PriceRule(
+            vehicle_type=VehicleType(data.vehicle_type),
             base_kobo=data.base_kobo,
             per_km_kobo=data.per_km_kobo,
             per_min_kobo=data.per_min_kobo,
-            booking_fee_kobo=data.booking_fee_kobo,
+            service_fee_kobo=data.service_fee_kobo,
             minimum_kobo=data.minimum_kobo,
             rounding_increment_kobo=data.rounding_increment_kobo,
         )
         self.db.add(rule)
         await self.db.flush()
-        return FareRuleResponse.model_validate(rule)
+        return PriceRuleResponse.model_validate(rule)
 
-    async def update_fare_rule(self, category: str, data: FareRuleUpdate) -> FareRuleResponse:
-        rule = await self._get_rule_by_category(VehicleCategory(category))
+    async def update_price_rule(self, vehicle_type: str, data: PriceRuleUpdate) -> PriceRuleResponse:
+        rule = await self._get_rule_by_vehicle_type(VehicleType(vehicle_type))
         if not rule:
-            raise ValueError("Fare rule not found")
+            raise ValueError("Price rule not found")
 
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(rule, field, value)
         await self.db.flush()
-        return FareRuleResponse.model_validate(rule)
+        return PriceRuleResponse.model_validate(rule)
 
-    async def get_fare_rules(self) -> list[FareRuleResponse]:
-        result = await self.db.execute(select(FareRule).order_by(FareRule.category))
-        return [FareRuleResponse.model_validate(r) for r in result.scalars().all()]
+    async def get_price_rules(self) -> list[PriceRuleResponse]:
+        result = await self.db.execute(select(PriceRule).order_by(PriceRule.vehicle_type))
+        return [PriceRuleResponse.model_validate(r) for r in result.scalars().all()]
 
-    async def _get_active_rule(self, category: VehicleCategory):
+    async def _get_active_rule(self, vehicle_type: VehicleType):
         result = await self.db.execute(
-            select(FareRule).where(FareRule.category == category, FareRule.is_active == True)
+            select(PriceRule).where(PriceRule.vehicle_type == vehicle_type, PriceRule.is_active == True)
         )
         return result.scalars().first()
 
-    async def _get_rule_by_category(self, category: VehicleCategory):
-        result = await self.db.execute(select(FareRule).where(FareRule.category == category))
+    async def _get_rule_by_vehicle_type(self, vehicle_type: VehicleType):
+        result = await self.db.execute(select(PriceRule).where(PriceRule.vehicle_type == vehicle_type))
         return result.scalars().first()
 
-    async def _get_default_rule(self, category: VehicleCategory):
+    async def _get_default_rule(self, vehicle_type: VehicleType):
         defaults = {
-            VehicleCategory.ECONOMY: {"base": 500, "per_km": 200, "per_min": 50, "booking_fee": 100, "minimum": 800, "rounding": 50},
-            VehicleCategory.COMFORT: {"base": 800, "per_km": 300, "per_min": 80, "booking_fee": 150, "minimum": 1200, "rounding": 50},
-            VehicleCategory.PREMIUM: {"base": 1500, "per_km": 500, "per_min": 120, "booking_fee": 200, "minimum": 2500, "rounding": 50},
+            VehicleType.BIKE: {"base_kobo": 500, "per_km_kobo": 200, "per_min_kobo": 50, "service_fee_kobo": 100, "minimum_kobo": 800, "rounding_increment_kobo": 50},
+            VehicleType.CAR: {"base_kobo": 800, "per_km_kobo": 300, "per_min_kobo": 80, "service_fee_kobo": 150, "minimum_kobo": 1200, "rounding_increment_kobo": 50},
+            VehicleType.VAN: {"base_kobo": 1500, "per_km_kobo": 500, "per_min_kobo": 120, "service_fee_kobo": 200, "minimum_kobo": 2500, "rounding_increment_kobo": 50},
         }
-        d = defaults.get(category, defaults[VehicleCategory.ECONOMY])
+        d = defaults.get(vehicle_type, defaults[VehicleType.BIKE])
         return type("Rule", (), d)()
 
     async def _validate_service_area(self, lat: float, lng: float):

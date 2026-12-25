@@ -3,7 +3,7 @@ from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class DriverListItem(BaseModel):
+class CourierListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
@@ -14,7 +14,7 @@ class DriverListItem(BaseModel):
     license_number: str
     license_expiry: date
     rating: float
-    total_trips: int
+    total_deliveries: int
     is_online: bool
     created_at: datetime
 
@@ -24,21 +24,21 @@ class DocumentReviewRequest(BaseModel):
     rejection_reason: str | None = None
 
 
-class TripListItem(BaseModel):
+class DeliveryListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
     status: str
-    rider_name: str
-    driver_name: str | None
+    customer_name: str
+    courier_name: str | None
     pickup_address: str
     dropoff_address: str
-    fare_final_kobo: int | None
+    price_final_kobo: int | None
     requested_at: datetime
 
 
 class PayoutRequest(BaseModel):
-    driver_id: str
+    courier_id: str
     amount_kobo: int = Field(..., gt=0)
     reference: str
 
@@ -47,14 +47,14 @@ class PayoutResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    driver_id: str
+    courier_id: str
     amount_kobo: int
     reference: str
     status: str
     created_at: datetime
 
 
-class SOSAlertListItem(BaseModel):
+class IncidentAlertListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
@@ -68,15 +68,15 @@ class SOSAlertListItem(BaseModel):
     created_at: datetime
 
 
-class FareRuleAdminResponse(BaseModel):
+class PriceRuleAdminResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    category: str
+    vehicle_type: str
     base_kobo: int
     per_km_kobo: int
     per_min_kobo: int
-    booking_fee_kobo: int
+    service_fee_kobo: int
     minimum_kobo: int
     rounding_increment_kobo: int
     is_active: bool

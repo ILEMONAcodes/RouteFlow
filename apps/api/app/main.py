@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -8,6 +8,15 @@ from app.core.config import get_settings
 from app.core.db import close_db, init_db
 from app.core.redis import close_redis, init_redis
 from app.core.security import get_current_user_token
+from app.modules.admin.router import router as admin_router
+from app.modules.auth.router import router as auth_router
+from app.modules.couriers.router import router as couriers_router
+from app.modules.customers.router import router as customers_router
+from app.modules.deliveries.router import router as deliveries_router
+from app.modules.payments.router import router as payments_router
+from app.modules.pricing.router import router as pricing_router
+from app.modules.ratings.router import router as ratings_router
+from app.modules.safety.router import router as safety_router
 
 settings = get_settings()
 
@@ -52,27 +61,15 @@ async def health_check():
 
 
 @app.get("/v1/auth/me")
-async def get_me(token_data=__import__("fastapi").Depends(get_current_user_token)):
+async def get_me(token_data=Depends(get_current_user_token)):
     return {"user_id": str(token_data.sub), "role": token_data.role}
 
 
-from app.modules.admin.router import router as admin_router
-from app.modules.auth.router import router as auth_router
-from app.modules.drivers.router import router as drivers_router
-from app.modules.offers.router import router as offers_router
-from app.modules.payments.router import router as payments_router
-from app.modules.pricing.router import router as pricing_router
-from app.modules.ratings.router import router as ratings_router
-from app.modules.riders.router import router as riders_router
-from app.modules.safety.router import router as safety_router
-from app.modules.trips.router import router as trips_router
-
 app.include_router(auth_router, prefix="/v1")
-app.include_router(riders_router, prefix="/v1")
-app.include_router(drivers_router, prefix="/v1")
-app.include_router(trips_router, prefix="/v1")
+app.include_router(customers_router, prefix="/v1")
+app.include_router(couriers_router, prefix="/v1")
+app.include_router(deliveries_router, prefix="/v1")
 app.include_router(pricing_router, prefix="/v1")
-app.include_router(offers_router, prefix="/v1")
 app.include_router(payments_router, prefix="/v1")
 app.include_router(ratings_router, prefix="/v1")
 app.include_router(safety_router, prefix="/v1")

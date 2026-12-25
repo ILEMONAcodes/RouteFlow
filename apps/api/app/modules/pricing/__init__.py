@@ -1,8 +1,8 @@
 from app.modules.pricing.router import router
 from app.modules.pricing.schemas import (
-    FareRuleCreate,
-    FareRuleResponse,
-    FareRuleUpdate,
+    PriceRuleCreate,
+    PriceRuleResponse,
+    PriceRuleUpdate,
     QuoteRequest,
     QuoteResponse,
 )
@@ -12,8 +12,8 @@ __all__ = [
     "router",
     "QuoteRequest",
     "QuoteResponse",
-    "FareRuleCreate",
-    "FareRuleUpdate",
-    "FareRuleResponse",
+    "PriceRuleCreate",
+    "PriceRuleUpdate",
+    "PriceRuleResponse",
     "PricingService",
 ]

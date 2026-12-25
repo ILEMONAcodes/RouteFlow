@@ -1,13 +1,15 @@
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.security import get_current_user_token
 from app.modules.safety.schemas import (
-    ShareTripRequest,
-    ShareTripResponse,
-    SOSAlertResponse,
-    SOSSendRequest,
+    IncidentAlertResponse,
+    IncidentReportRequest,
+    ShareDeliveryRequest,
+    ShareDeliveryResponse,
 )
 from app.modules.safety.service import SafetyService
 
@@ -18,37 +20,37 @@ def get_safety_service(db: AsyncSession = Depends(get_db)) -> SafetyService:
     return SafetyService(db)
 
 
-@router.post("/sos", response_model=SOSAlertResponse, status_code=status.HTTP_201_CREATED)
-async def send_sos(
-    data: SOSSendRequest,
+@router.post("/incidents", response_model=IncidentAlertResponse, status_code=status.HTTP_201_CREATED)
+async def report_incident(
+    data: IncidentReportRequest,
     token_data=Depends(get_current_user_token),
     service: SafetyService = Depends(get_safety_service),
 ):
     try:
-        return await service.send_sos(token_data.sub, token_data.role, data)
+        return await service.report_incident(token_data.sub, token_data.role, data)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.get("/sos/{alert_id}", response_model=SOSAlertResponse)
-async def get_sos_alert(
-    alert_id: str,
+@router.get("/incidents/{alert_id}", response_model=IncidentAlertResponse)
+async def get_incident_alert(
+    alert_id: UUID,
     token_data=Depends(get_current_user_token),
     service: SafetyService = Depends(get_safety_service),
 ):
     try:
-        return await service.get_alert(token_data.sub, token_data.role, token_data.role)
+        return await service.get_alert(alert_id, token_data.sub, token_data.role)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.post("/share-trip", response_model=ShareTripResponse)
-async def share_trip(
-    data: ShareTripRequest,
+@router.post("/share-delivery", response_model=ShareDeliveryResponse)
+async def share_delivery(
+    data: ShareDeliveryRequest,
     token_data=Depends(get_current_user_token),
     service: SafetyService = Depends(get_safety_service),
 ):
     try:
-        return await service.create_share_link(token_data.sub, token_data.role, token_data.role)
+        return await service.create_share_link(UUID(data.delivery_id), token_data.sub, token_data.role)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

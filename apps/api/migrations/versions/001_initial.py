@@ -1,4 +1,4 @@
-"""Initial migration
+"""Initial dispatch migration (pre-launch; recreate existing local databases)
 
 Revision ID: 001
 Revises:
@@ -25,7 +25,7 @@ def upgrade() -> None:
         sa.Column('phone', sa.String(20), unique=True, nullable=False, index=True),
         sa.Column('email', sa.String(255), unique=True, nullable=True, index=True),
         sa.Column('full_name', sa.String(100), nullable=False),
-        sa.Column('role', sa.Enum('rider', 'driver', 'admin', name='userrole'), nullable=False, default='rider'),
+        sa.Column('role', sa.Enum('customer', 'courier', 'admin', name='userrole'), nullable=False, default='customer'),
         sa.Column('is_active', sa.Boolean(), nullable=False, default=True),
         sa.Column('is_verified', sa.Boolean(), nullable=False, default=False),
         sa.Column('password_hash', sa.String(255), nullable=True),
@@ -46,15 +46,15 @@ def upgrade() -> None:
     op.create_index('ix_otp_phone_expires', 'otp_codes', ['phone', 'expires_at'])
 
     op.create_table(
-        'driver_profiles',
+        'courier_profiles',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='CASCADE'), unique=True, nullable=False),
-        sa.Column('status', sa.Enum('pending', 'approved', 'rejected', 'suspended', name='driverstatus'), nullable=False, default='pending'),
+        sa.Column('status', sa.Enum('pending', 'approved', 'rejected', 'suspended', name='courierstatus'), nullable=False, default='pending'),
         sa.Column('license_number', sa.String(50), nullable=False, unique=True),
         sa.Column('license_expiry', sa.Date(), nullable=False),
         sa.Column('license_class', sa.String(10), nullable=False),
         sa.Column('rating', sa.Numeric(3, 2), nullable=False, default=5.0),
-        sa.Column('total_trips', sa.Integer(), nullable=False, default=0),
+        sa.Column('total_deliveries', sa.Integer(), nullable=False, default=0),
         sa.Column('acceptance_rate', sa.Numeric(5, 2), nullable=False, default=100.0),
         sa.Column('cancellation_rate', sa.Numeric(5, 2), nullable=False, default=0.0),
         sa.Column('is_online', sa.Boolean(), nullable=False, default=False),
@@ -64,28 +64,28 @@ def upgrade() -> None:
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
-    op.create_index('ix_driver_profiles_status_online', 'driver_profiles', ['status', 'is_online'])
+    op.create_index('ix_courier_profiles_status_online', 'courier_profiles', ['status', 'is_online'])
 
     op.create_table(
-        'vehicles',
+        'courier_vehicles',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('driver_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('driver_profiles.id', ondelete='CASCADE'), nullable=False),
+        sa.Column('courier_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('courier_profiles.id', ondelete='CASCADE'), nullable=False),
         sa.Column('plate_number', sa.String(20), unique=True, nullable=False, index=True),
         sa.Column('make', sa.String(50), nullable=False),
         sa.Column('model', sa.String(50), nullable=False),
         sa.Column('year', sa.Integer(), nullable=False),
         sa.Column('color', sa.String(30), nullable=False),
-        sa.Column('category', sa.String(20), nullable=False, default='economy'),
+        sa.Column('vehicle_type', sa.String(20), nullable=False, default='bike'),
         sa.Column('is_active', sa.Boolean(), nullable=False, default=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
 
     op.create_table(
-        'driver_documents',
+        'courier_documents',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('driver_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('driver_profiles.id', ondelete='CASCADE'), nullable=False),
-        sa.Column('document_type', sa.Enum('hackney_permit', 'ehailing_plate', 'drivers_license', 'vehicle_insurance', 'vehicle_inspection', 'profile_photo', 'vehicle_photo', 'other', name='documenttype'), nullable=False),
+        sa.Column('courier_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('courier_profiles.id', ondelete='CASCADE'), nullable=False),
+        sa.Column('document_type', sa.Enum('operating_permit', 'courier_id', 'riding_license', 'vehicle_insurance', 'vehicle_inspection', 'profile_photo', 'vehicle_photo', 'other', name='documenttype'), nullable=False),
         sa.Column('status', sa.Enum('pending', 'approved', 'rejected', 'expired', name='documentstatus'), nullable=False, default='pending'),
         sa.Column('file_path', sa.String(500), nullable=False),
         sa.Column('expiry_date', sa.Date(), nullable=True),
@@ -95,17 +95,17 @@ def upgrade() -> None:
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
-    op.create_index('ix_driver_documents_driver_type', 'driver_documents', ['driver_id', 'document_type'])
-    op.create_index('ix_driver_documents_expiry', 'driver_documents', ['expiry_date'])
+    op.create_index('ix_courier_documents_courier_type', 'courier_documents', ['courier_id', 'document_type'])
+    op.create_index('ix_courier_documents_expiry', 'courier_documents', ['expiry_date'])
 
     op.create_table(
-        'fare_rules',
+        'price_rules',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('category', sa.Enum('economy', 'comfort', 'premium', name='vehiclecategory'), nullable=False, unique=True),
+        sa.Column('vehicle_type', sa.Enum('bike', 'car', 'van', name='vehicletype'), nullable=False, unique=True),
         sa.Column('base_kobo', sa.Integer(), nullable=False),
         sa.Column('per_km_kobo', sa.Integer(), nullable=False),
         sa.Column('per_min_kobo', sa.Integer(), nullable=False),
-        sa.Column('booking_fee_kobo', sa.Integer(), nullable=False),
+        sa.Column('service_fee_kobo', sa.Integer(), nullable=False),
         sa.Column('minimum_kobo', sa.Integer(), nullable=False),
         sa.Column('rounding_increment_kobo', sa.Integer(), nullable=False, default=50),
         sa.Column('is_active', sa.Boolean(), nullable=False, default=True),
@@ -140,13 +140,24 @@ def upgrade() -> None:
     op.create_index('ix_landmarks_location', 'landmarks', ['lat', 'lng'])
 
     op.create_table(
-        'trips',
+        'deliveries',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('rider_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
-        sa.Column('driver_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='SET NULL'), nullable=True),
-        sa.Column('status', sa.Enum('requested', 'offered', 'accepted', 'arrived', 'in_progress', 'completed', 'cancelled', 'expired', name='tripstatus'), nullable=False, default='requested'),
-        sa.Column('payment_method', sa.Enum('cash', 'card', name='paymentmethod'), nullable=False, default='cash'),
-        sa.Column('is_offer_mode', sa.Boolean(), nullable=False, default=False),
+        sa.Column('customer_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
+        sa.Column('courier_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='SET NULL'), nullable=True),
+        sa.Column('status', sa.Enum('requested', 'assigned', 'picked_up', 'in_transit', 'delivered', 'cancelled', 'expired', 'failed', name='deliverystatus'), nullable=False, default='requested'),
+        sa.Column('vehicle_type', sa.Enum('bike', 'car', 'van', name='vehicletype'), nullable=False, default='bike'),
+        sa.Column('speed', sa.Enum('standard', 'express', 'scheduled', name='deliveryspeed'), nullable=False, default='standard'),
+        sa.Column('scheduled_for', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('package_type', sa.Enum('document', 'small_parcel', 'pharmacy', 'box', 'other', name='packagetype'), nullable=False, default='small_parcel'),
+        sa.Column('quantity', sa.Integer(), nullable=False, default=1),
+        sa.Column('fragile', sa.Boolean(), nullable=False, default=False),
+        sa.Column('receiver_name', sa.String(100), nullable=False),
+        sa.Column('receiver_phone', sa.String(20), nullable=False),
+        sa.Column('gate_instruction', sa.String(500), nullable=True),
+        sa.Column('pickup_photo_url', sa.String(500), nullable=True),
+        sa.Column('proof_photo_url', sa.String(500), nullable=True),
+        sa.Column('who_pays', sa.Enum('sender', 'receiver', name='whopays'), nullable=False, default='sender'),
+        sa.Column('payment_method', sa.Enum('cash', 'card', 'transfer', 'cash_on_delivery', name='paymentmethod'), nullable=False, default='cash_on_delivery'),
         sa.Column('pickup_lat', sa.Numeric(10, 8), nullable=False),
         sa.Column('pickup_lng', sa.Numeric(11, 8), nullable=False),
         sa.Column('pickup_address', sa.String(500), nullable=False),
@@ -155,99 +166,88 @@ def upgrade() -> None:
         sa.Column('dropoff_address', sa.String(500), nullable=False),
         sa.Column('distance_km', sa.Numeric(8, 3), nullable=True),
         sa.Column('duration_min', sa.Integer(), nullable=True),
-        sa.Column('fare_estimate_kobo', sa.Integer(), nullable=False),
-        sa.Column('fare_final_kobo', sa.Integer(), nullable=True),
+        sa.Column('price_estimate_kobo', sa.Integer(), nullable=False),
+        sa.Column('price_final_kobo', sa.Integer(), nullable=True),
         sa.Column('commission_kobo', sa.Integer(), nullable=True),
-        sa.Column('booking_fee_kobo', sa.Integer(), nullable=False),
-        sa.Column('rider_offer_kobo', sa.Integer(), nullable=True),
-        sa.Column('driver_counter_kobo', sa.Integer(), nullable=True),
-        sa.Column('trip_pin', sa.String(4), nullable=True),
-        sa.Column('pin_verified_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('service_fee_kobo', sa.Integer(), nullable=False),
+        sa.Column('pickup_code', sa.String(4), nullable=True),
+        sa.Column('receiver_code', sa.String(4), nullable=True),
+        sa.Column('pickup_code_verified_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('receiver_code_verified_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('requested_at', sa.DateTime(timezone=True), nullable=False),
-        sa.Column('offered_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column('accepted_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column('arrived_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column('started_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column('completed_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('assigned_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('arrived_pickup_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('picked_up_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('in_transit_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('delivered_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('cancelled_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('failed_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('cancellation_reason', sa.Text(), nullable=True),
+        sa.Column('failure_reason', sa.Text(), nullable=True),
         sa.Column('cancelled_by_role', sa.String(20), nullable=True),
         sa.Column('route_geometry', sa.JSON(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
-    op.create_index('ix_trips_rider_status', 'trips', ['rider_id', 'status'])
-    op.create_index('ix_trips_driver_status', 'trips', ['driver_id', 'status'])
-    op.create_index('ix_trips_status_created', 'trips', ['status', 'created_at'])
-    op.create_index('ix_trips_expires', 'trips', ['expires_at'])
+    op.create_index('ix_deliveries_customer_status', 'deliveries', ['customer_id', 'status'])
+    op.create_index('ix_deliveries_courier_status', 'deliveries', ['courier_id', 'status'])
+    op.create_index('ix_deliveries_status_created', 'deliveries', ['status', 'created_at'])
+    op.create_index('ix_deliveries_expires', 'deliveries', ['expires_at'])
 
     op.create_table(
-        'trip_events',
+        'delivery_events',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('trip_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('trips.id', ondelete='CASCADE'), nullable=False),
-        sa.Column('event_type', sa.Enum('created', 'offered', 'accepted', 'arrived', 'started', 'completed', 'cancelled', 'expired', 'pin_verified', 'offer_received', 'offer_accepted', 'offer_countered', name='tripeventtype'), nullable=False),
+        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='CASCADE'), nullable=False),
+        sa.Column('event_type', sa.Enum('created', 'assigned', 'arrived_pickup', 'picked_up', 'in_transit', 'delivered', 'cancelled', 'expired', 'failed', 'pickup_code_verified', 'receiver_code_verified', name='deliveryeventtype'), nullable=False),
         sa.Column('actor_role', sa.String(20), nullable=False),
         sa.Column('actor_id', postgresql.UUID(as_uuid=True), nullable=False),
-        sa.Column('metadata', sa.JSON(), nullable=True),
+        sa.Column('event_metadata', sa.JSON(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
-    op.create_index('ix_trip_events_trip_created', 'trip_events', ['trip_id', 'created_at'])
+    op.create_index('ix_delivery_events_delivery_created', 'delivery_events', ['delivery_id', 'created_at'])
 
-    op.create_table(
-        'offers',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('trip_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('trips.id', ondelete='CASCADE'), nullable=False),
-        sa.Column('driver_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='CASCADE'), nullable=False),
-        sa.Column('amount_kobo', sa.Integer(), nullable=False),
-        sa.Column('status', sa.String(20), nullable=False, default='pending'),
-        sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
-        sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
-    )
-    op.create_index('ix_offers_trip_status', 'offers', ['trip_id', 'status'])
-    op.create_index('ix_offers_driver_status', 'offers', ['driver_id', 'status'])
-    op.create_index('ix_offers_expires', 'offers', ['expires_at'])
 
     op.create_table(
         'payments',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('trip_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('trips.id', ondelete='CASCADE'), unique=True, nullable=False),
+        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='CASCADE'), unique=True, nullable=False),
         sa.Column('provider', sa.Enum('paystack', 'cash', name='paymentprovider'), nullable=False),
         sa.Column('status', sa.Enum('pending', 'processing', 'success', 'failed', 'refunded', name='paymentstatus'), nullable=False, default='pending'),
         sa.Column('amount_kobo', sa.Integer(), nullable=False),
         sa.Column('commission_kobo', sa.Integer(), nullable=False),
-        sa.Column('net_to_driver_kobo', sa.Integer(), nullable=False),
+        sa.Column('net_to_courier_kobo', sa.Integer(), nullable=False),
         sa.Column('reference', sa.String(100), unique=True, nullable=False),
         sa.Column('provider_reference', sa.String(100), nullable=True),
-        sa.Column('metadata', sa.JSON(), nullable=True),
+        sa.Column('payment_metadata', sa.JSON(), nullable=True),
         sa.Column('failure_reason', sa.Text(), nullable=True),
         sa.Column('paid_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
     op.create_index('ix_payments_reference', 'payments', ['reference'])
-    op.create_index('ix_payments_trip_status', 'payments', ['trip_id', 'status'])
+    op.create_index('ix_payments_delivery_status', 'payments', ['delivery_id', 'status'])
 
     op.create_table(
         'ledger_entries',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
-        sa.Column('trip_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('trips.id', ondelete='SET NULL'), nullable=True),
+        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='SET NULL'), nullable=True),
         sa.Column('entry_type', sa.String(30), nullable=False),
         sa.Column('amount_kobo', sa.Integer(), nullable=False),
         sa.Column('balance_after_kobo', sa.Integer(), nullable=False),
         sa.Column('reference', sa.String(100), nullable=False),
         sa.Column('description', sa.Text(), nullable=False),
-        sa.Column('metadata', sa.JSON(), nullable=True),
+        sa.Column('entry_metadata', sa.JSON(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
     op.create_index('ix_ledger_user_created', 'ledger_entries', ['user_id', 'created_at'])
-    op.create_index('ix_ledger_trip', 'ledger_entries', ['trip_id'])
+    op.create_index('ix_ledger_delivery', 'ledger_entries', ['delivery_id'])
 
     op.create_table(
         'ratings',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('trip_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('trips.id', ondelete='CASCADE'), unique=True, nullable=False),
+        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='CASCADE'), unique=True, nullable=False),
         sa.Column('rater_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('ratee_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('rater_role', sa.String(20), nullable=False),
@@ -258,15 +258,15 @@ def upgrade() -> None:
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
     op.create_index('ix_ratings_ratee_role', 'ratings', ['ratee_id', 'ratee_role'])
-    op.create_index('ix_ratings_trip', 'ratings', ['trip_id'])
+    op.create_index('ix_ratings_delivery', 'ratings', ['delivery_id'])
 
     op.create_table(
-        'sos_alerts',
+        'incident_alerts',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('trip_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('trips.id', ondelete='SET NULL'), nullable=True),
+        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='SET NULL'), nullable=True),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('user_role', sa.String(20), nullable=False),
-        sa.Column('status', sa.Enum('active', 'responding', 'resolved', 'false_alarm', name='sosstatus'), nullable=False, default='active'),
+        sa.Column('status', sa.Enum('active', 'responding', 'resolved', 'false_alarm', name='incidentstatus'), nullable=False, default='active'),
         sa.Column('lat', sa.Numeric(10, 8), nullable=False),
         sa.Column('lng', sa.Numeric(11, 8), nullable=False),
         sa.Column('address', sa.String(500), nullable=True),
@@ -276,13 +276,13 @@ def upgrade() -> None:
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
-    op.create_index('ix_sos_status_created', 'sos_alerts', ['status', 'created_at'])
-    op.create_index('ix_sos_user', 'sos_alerts', ['user_id'])
+    op.create_index('ix_incident_status_created', 'incident_alerts', ['status', 'created_at'])
+    op.create_index('ix_incident_user', 'incident_alerts', ['user_id'])
 
     op.create_table(
-        'driver_locations',
+        'courier_locations',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('driver_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, unique=True),
+        sa.Column('courier_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, unique=True),
         sa.Column('lat', sa.Numeric(10, 8), nullable=False),
         sa.Column('lng', sa.Numeric(11, 8), nullable=False),
         sa.Column('heading', sa.Numeric(5, 2), nullable=True),
@@ -291,7 +291,7 @@ def upgrade() -> None:
         sa.Column('is_online', sa.Boolean(), nullable=False, default=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
-    op.create_index('ix_driver_locations_online', 'driver_locations', ['is_online'])
+    op.create_index('ix_courier_locations_online', 'courier_locations', ['is_online'])
 
     op.create_table(
         'audit_logs',
@@ -311,31 +311,33 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table('audit_logs')
-    op.drop_table('driver_locations')
-    op.drop_table('sos_alerts')
+    op.drop_table('courier_locations')
+    op.drop_table('incident_alerts')
     op.drop_table('ratings')
     op.drop_table('ledger_entries')
     op.drop_table('payments')
-    op.drop_table('offers')
-    op.drop_table('trip_events')
-    op.drop_table('trips')
+    op.drop_table('delivery_events')
+    op.drop_table('deliveries')
     op.drop_table('landmarks')
     op.drop_table('service_area')
-    op.drop_table('fare_rules')
-    op.drop_table('driver_documents')
-    op.drop_table('vehicles')
-    op.drop_table('driver_profiles')
+    op.drop_table('price_rules')
+    op.drop_table('courier_documents')
+    op.drop_table('courier_vehicles')
+    op.drop_table('courier_profiles')
     op.drop_table('otp_codes')
     op.drop_table('users')
 
     op.execute('DROP TYPE IF EXISTS userrole')
-    op.execute('DROP TYPE IF EXISTS driverstatus')
+    op.execute('DROP TYPE IF EXISTS courierstatus')
     op.execute('DROP TYPE IF EXISTS documenttype')
     op.execute('DROP TYPE IF EXISTS documentstatus')
-    op.execute('DROP TYPE IF EXISTS vehiclecategory')
-    op.execute('DROP TYPE IF EXISTS tripstatus')
-    op.execute('DROP TYPE IF EXISTS tripeventtype')
+    op.execute('DROP TYPE IF EXISTS vehicletype')
+    op.execute('DROP TYPE IF EXISTS deliverystatus')
+    op.execute('DROP TYPE IF EXISTS deliveryeventtype')
     op.execute('DROP TYPE IF EXISTS paymentmethod')
+    op.execute('DROP TYPE IF EXISTS whopays')
+    op.execute('DROP TYPE IF EXISTS packagetype')
+    op.execute('DROP TYPE IF EXISTS deliveryspeed')
     op.execute('DROP TYPE IF EXISTS paymentprovider')
     op.execute('DROP TYPE IF EXISTS paymentstatus')
-    op.execute('DROP TYPE IF EXISTS sosstatus')
+    op.execute('DROP TYPE IF EXISTS incidentstatus')

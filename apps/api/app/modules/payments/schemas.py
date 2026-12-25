@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class PaymentInitializeRequest(BaseModel):
-    trip_id: str
+    delivery_id: str
     payment_method: str = Field(..., pattern=r"^(card)$")
     email: str = Field(..., pattern=r"^[^@]+@[^@]+\.[^@]+$")
 
@@ -19,11 +19,11 @@ class PaymentVerifyResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    trip_id: str
+    delivery_id: str
     status: str
     amount_kobo: int
     commission_kobo: int
-    net_to_driver_kobo: int
+    net_to_courier_kobo: int
     paid_at: datetime | None
 
 

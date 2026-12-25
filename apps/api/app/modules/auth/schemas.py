@@ -4,13 +4,13 @@ from pydantic.config import ConfigDict
 
 class OTPRequest(BaseModel):
     phone: str = Field(..., pattern=r"^\+?234\d{10}$")
-    role: str = Field(..., pattern=r"^(rider|driver)$")
+    role: str = Field(..., pattern=r"^(customer|courier)$")
 
 
 class OTPVerify(BaseModel):
     phone: str = Field(..., pattern=r"^\+?234\d{10}$")
     code: str = Field(..., pattern=r"^\d{6}$")
-    role: str = Field(..., pattern=r"^(rider|driver)$")
+    role: str = Field(..., pattern=r"^(customer|courier)$")
 
 
 class TokenResponse(BaseModel):

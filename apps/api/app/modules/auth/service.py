@@ -29,7 +29,7 @@ class AuthService:
 
     async def request_otp(self, data: OTPRequest) -> None:
         phone = self._normalize_phone(data.phone)
-        role = UserRole(data.role)
+        UserRole(data.role)  # validate role early
 
         await self._cleanup_expired_otps(phone)
 
@@ -134,7 +134,7 @@ class AuthService:
         )
 
     def _normalize_phone(self, phone: str) -> str:
-        phone = phone.strip()
+        phone = phone.sdelivery()
         if phone.startswith("+"):
             phone = phone[1:]
         if phone.startswith("234"):
@@ -176,7 +176,7 @@ class AuthService:
                     timeout=10.0,
                 )
         else:
-            print(f"[DEV] OTP for {phone}: {code}")
+            print(f"[DEV] OTP for {phone}: {code}")  # noqa: T201 - dev-only scaffold, remove before launch
 
     async def _get_or_create_user(self, phone: str, role: UserRole) -> User:
         result = await self.db.execute(select(User).where(User.phone == phone))

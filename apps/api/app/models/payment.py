@@ -1,9 +1,13 @@
 import enum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, Enum, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, created_at, updated_at, uuid_pk
+
+if TYPE_CHECKING:
+    from app.models.delivery import Delivery
 
 
 class PaymentStatus(str, enum.Enum):
@@ -23,14 +27,14 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[uuid_pk]
-    trip_id: Mapped[__import__("uuid").UUID] = mapped_column(
-        ForeignKey("trips.id", ondelete="CASCADE"), unique=True, nullable=False
+    delivery_id: Mapped[__import__("uuid").UUID] = mapped_column(
+        ForeignKey("deliveries.id", ondelete="CASCADE"), unique=True, nullable=False
     )
     provider: Mapped[PaymentProvider] = mapped_column(Enum(PaymentProvider), nullable=False)
     status: Mapped[PaymentStatus] = mapped_column(Enum(PaymentStatus), nullable=False, default=PaymentStatus.PENDING)
     amount_kobo: Mapped[int] = mapped_column(nullable=False)
     commission_kobo: Mapped[int] = mapped_column(nullable=False)
-    net_to_driver_kobo: Mapped[int] = mapped_column(nullable=False)
+    net_to_courier_kobo: Mapped[int] = mapped_column(nullable=False)
     reference: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     provider_reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
     payment_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -41,11 +45,11 @@ class Payment(Base):
     created_at: Mapped[created_at]
     updated_at: Mapped[updated_at]
 
-    trip: Mapped["Trip"] = relationship(back_populates="payment")
+    delivery: Mapped["Delivery"] = relationship(back_populates="payment")
 
     __table_args__ = (
         Index("ix_payments_reference", "reference"),
-        Index("ix_payments_trip_status", "trip_id", "status"),
+        Index("ix_payments_delivery_status", "delivery_id", "status"),
     )
 
 
@@ -56,8 +60,8 @@ class LedgerEntry(Base):
     user_id: Mapped[__import__("uuid").UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
-    trip_id: Mapped[__import__("uuid").UUID | None] = mapped_column(
-        ForeignKey("trips.id", ondelete="SET NULL"), nullable=True
+    delivery_id: Mapped[__import__("uuid").UUID | None] = mapped_column(
+        ForeignKey("deliveries.id", ondelete="SET NULL"), nullable=True
     )
     entry_type: Mapped[str] = mapped_column(String(30), nullable=False)
     amount_kobo: Mapped[int] = mapped_column(nullable=False)
@@ -69,5 +73,5 @@ class LedgerEntry(Base):
 
     __table_args__ = (
         Index("ix_ledger_user_created", "user_id", "created_at"),
-        Index("ix_ledger_trip", "trip_id"),
+        Index("ix_ledger_delivery", "delivery_id"),
     )

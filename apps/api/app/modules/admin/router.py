@@ -4,13 +4,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.security import get_current_user_token
 from app.modules.admin.schemas import (
+    CourierListItem,
+    DeliveryListItem,
     DocumentReviewRequest,
-    DriverListItem,
-    FareRuleAdminResponse,
+    IncidentAlertListItem,
     PayoutRequest,
     PayoutResponse,
-    SOSAlertListItem,
-    TripListItem,
+    PriceRuleAdminResponse,
 )
 from app.modules.admin.service import AdminService
 
@@ -27,18 +27,18 @@ def require_admin(token_data=Depends(get_current_user_token)):
     return token_data
 
 
-@router.get("/drivers", response_model=list[DriverListItem])
-async def list_drivers(
+@router.get("/couriers", response_model=list[CourierListItem])
+async def list_couriers(
     status: str | None = None,
     limit: int = 50,
     offset: int = 0,
     _=Depends(require_admin),
     service: AdminService = Depends(get_admin_service),
 ):
-    return await service.list_drivers(status, limit, offset)
+    return await service.list_couriers(status, limit, offset)
 
 
-@router.put("/drivers/documents/{document_id}")
+@router.put("/couriers/documents/{document_id}")
 async def review_document(
     document_id: str,
     data: DocumentReviewRequest,
@@ -51,15 +51,15 @@ async def review_document(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.get("/trips", response_model=list[TripListItem])
-async def list_trips(
+@router.get("/deliveries", response_model=list[DeliveryListItem])
+async def list_deliveries(
     status: str | None = None,
     limit: int = 50,
     offset: int = 0,
     _=Depends(require_admin),
     service: AdminService = Depends(get_admin_service),
 ):
-    return await service.list_trips(status, limit, offset)
+    return await service.list_deliveries(status, limit, offset)
 
 
 @router.post("/payouts", response_model=PayoutResponse)
@@ -74,20 +74,20 @@ async def process_payout(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.get("/sos", response_model=list[SOSAlertListItem])
-async def list_sos_alerts(
+@router.get("/incidents", response_model=list[IncidentAlertListItem])
+async def list_incident_alerts(
     status: str | None = None,
     limit: int = 50,
     offset: int = 0,
     _=Depends(require_admin),
     service: AdminService = Depends(get_admin_service),
 ):
-    return await service.list_sos_alerts(status, limit, offset)
+    return await service.list_incident_alerts(status, limit, offset)
 
 
-@router.get("/fare-rules", response_model=list[FareRuleAdminResponse])
-async def get_fare_rules(
+@router.get("/price-rules", response_model=list[PriceRuleAdminResponse])
+async def get_price_rules(
     _=Depends(require_admin),
     service: AdminService = Depends(get_admin_service),
 ):
-    return await service.get_fare_rules()
+    return await service.get_price_rules()

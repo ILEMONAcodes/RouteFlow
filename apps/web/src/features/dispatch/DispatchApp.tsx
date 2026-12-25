@@ -1135,7 +1135,7 @@ export default function DispatchApp() {
                       <span className="block truncate font-bold">{RIDER.name}</span>
                       <span className="flex items-center gap-1 text-sm text-muted-light">
                         <Star size={16} weight="fill" className="text-cream-deep" aria-hidden />
-                        {RIDER.rating} · {RIDER.trips.toLocaleString()} deliveries
+                        {RIDER.rating} · {RIDER.completedDeliveries.toLocaleString()} deliveries
                       </span>
                       <span className="block text-sm text-muted-light">{RIDER.vehicle}</span>
                     </span>
@@ -1641,7 +1641,7 @@ function RiderMode({
                 <span className="block font-bold">{RIDER.name}</span>
                 <span className="flex items-center gap-1 text-sm text-muted-light">
                   <Star size={16} weight="fill" className="text-cream-deep" aria-hidden />
-                  {RIDER.rating} · {RIDER.trips.toLocaleString()} deliveries
+                  {RIDER.rating} · {RIDER.completedDeliveries.toLocaleString()} deliveries
                 </span>
                 <span className="block text-sm text-muted-light">{RIDER.vehicle} · {RIDER.plate}</span>
               </span>

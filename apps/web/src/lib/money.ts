@@ -14,26 +14,26 @@ export function parseNaira(nairaString: string): number {
   return Math.round(naira * 100);
 }
 
-export function calculateFareBreakdown(
+export function calculatePriceBreakdown(
   baseKobo: number,
   perKmKobo: number,
   perMinKobo: number,
-  bookingFeeKobo: number,
+  serviceFeeKobo: number,
   distanceKm: number,
   durationMin: number,
   minimumKobo: number,
   roundingIncrementKobo: number
-): { subtotal: number; bookingFee: number; total: number; roundedTotal: number } {
-  const distanceFare = Math.round(perKmKobo * distanceKm);
-  const timeFare = perMinKobo * durationMin;
-  const subtotal = baseKobo + distanceFare + timeFare;
-  const fare = Math.max(subtotal, minimumKobo);
-  const withBookingFee = fare + bookingFeeKobo;
-  const rounded = Math.round(withBookingFee / roundingIncrementKobo) * roundingIncrementKobo;
+): { subtotal: number; serviceFee: number; total: number; roundedTotal: number } {
+  const distancePrice = Math.round(perKmKobo * distanceKm);
+  const timePrice = perMinKobo * durationMin;
+  const subtotal = baseKobo + distancePrice + timePrice;
+  const price = Math.max(subtotal, minimumKobo);
+  const withServiceFee = price + serviceFeeKobo;
+  const rounded = Math.round(withServiceFee / roundingIncrementKobo) * roundingIncrementKobo;
   return {
     subtotal,
-    bookingFee: bookingFeeKobo,
-    total: withBookingFee,
+    serviceFee: serviceFeeKobo,
+    total: withServiceFee,
     roundedTotal: rounded,
   };
 }

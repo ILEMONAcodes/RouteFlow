@@ -55,9 +55,9 @@ matches.
 **Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 (async),
 Alembic, PostgreSQL with PostGIS, Redis, a background worker (ARQ), pytest.
 
-**Frontend:** Next.js App Router, TypeScript strict, Tailwind, TanStack
-Query, Zustand (UI state only), Zod, Phosphor icons (one set, one weight),
-MapLibre GL or Google Maps behind one `MapProvider` interface.
+**Frontend:** Next.js App Router, TypeScript strict, Tailwind, Phosphor
+icons (one set, one weight). Add data-fetching, state, validation, or map
+libraries only when the phase that needs them starts.
 
 **Services, each behind an interface with a fake for local development:**
 SMS OTP (Termii), payments (Paystack), maps, routing and place search, file
@@ -81,29 +81,31 @@ not real rates. Do not present mock figures as real business stats.
 apps/
   api/app/
     core/          config, security, db, redis
-    modules/       auth, customers, riders, pricing, deliveries,
-                   matching, payments, ratings, safety, admin
-                   (each: router, schemas, service, repository, models)
-    workers/
+    models/        user, courier, delivery, pricing, payment, rating, safety
+    modules/       auth, customers, couriers, deliveries, pricing,
+                   payments, ratings, safety, admin
+                   (each: router, schemas, service)
   web/src/
-    app/           / (customer + rider PWA), /dashboard, auth, admin
-    features/      dispatch (DispatchApp, Dashboard), booking, wallet
-    components/    Logo, AbujaMap, ui/
-    lib/           api client, socket, map, money, config, mock/
+    app/           / (customer + rider PWA), /dashboard
+    features/      dispatch (DispatchApp, Dashboard)
+    components/    Logo, AbujaMap
+    lib/           money, mock/
 ```
 
-Note: `apps/api` still contains the earlier ride-hailing scaffold
-(`trips`, `drivers`, `offers`). Migrating it to deliveries is a separate,
-approved phase; do not silently rename schema or delete modules.
+Backend code calls the rider a `courier` for clarity; UI copy says rider.
+The initial Alembic migration is the dispatch schema. The product is
+pre-launch, so existing local databases must be recreated rather than
+upgraded in place.
 
 Routers validate and call services. Services hold business rules.
 Repositories run queries. Components never call `fetch` directly.
 
 ## 5. Data model
 
-`users`, `shop_profiles`, `rider_profiles`, `rider_documents`, `vehicles`,
-`service_area`, `landmarks`, `fare_rules`, `deliveries`, `delivery_events`,
-`rider_locations`, `payments`, `ledger_entries`, `ratings`, `audit_logs`.
+`users`, `courier_profiles`, `courier_documents`, `courier_vehicles`,
+`service_area`, `landmarks`, `price_rules`, `deliveries`, `delivery_events`,
+`courier_locations`, `payments`, `ledger_entries`, `ratings`,
+`incident_alerts`, `audit_logs`.
 
 - IDs are UUIDs. Timestamps are stored in UTC and shown in Africa/Lagos.
 - Money is an integer number of kobo. Never use floats.
@@ -115,10 +117,10 @@ Repositories run queries. Components never call `fetch` directly.
 ## 6. Delivery rules
 
 ```
-requested -> assigned -> picked_up -> on_the_way -> delivered
+requested -> assigned -> picked_up -> in_transit -> delivered
 requested | assigned -> cancelled
 requested -> expired
-assigned | picked_up | on_the_way -> failed (receiver unreachable, etc.)
+assigned | picked_up | in_transit -> failed (receiver unreachable, etc.)
 ```
 
 - Only the delivery service changes status. Every change writes a
@@ -160,11 +162,13 @@ POST /auth/otp/request        POST /auth/otp/verify       POST /auth/refresh
 GET  /places/search           POST /quotes
 POST /deliveries              GET  /deliveries/{id}       POST /deliveries/{id}/cancel
 POST /deliveries/{id}/accept  POST /deliveries/{id}/arrive
-POST /deliveries/{id}/pickup  POST /deliveries/{id}/complete
-POST /deliveries/{id}/rating  POST /deliveries/{id}/share
-POST /riders/documents        PUT  /riders/availability
-GET  /riders/earnings         POST /payments/initialize   POST /webhooks/paystack
-/admin/*   riders, documents, deliveries, fares, payouts, alerts
+POST /deliveries/{id}/pickup  POST /deliveries/{id}/in-transit
+POST /deliveries/{id}/complete POST /deliveries/{id}/fail
+POST /ratings/deliveries/{id} POST /safety/share-delivery
+POST /couriers/documents      PUT  /couriers/availability
+GET  /couriers/earnings       POST /payments/initialize   POST /payments/webhooks/paystack
+POST /pricing/quotes          /admin/* couriers, documents, deliveries,
+                              price rules, payouts, incident alerts
 WS  /ws    delivery status, rider position
 ```
 
@@ -299,7 +303,7 @@ Finish and test each phase before the next.
 | Phase | Build | Done when |
 |---|---|---|
 | 1 | Design system, Logo A, PWA manifest/icons, customer + rider UI, desktop dashboard, mock data | Flow taps through end to end; lint, type-check and build pass |
-| 2 | Migrate API trips → deliveries, quotes, FCT boundary | Quote and delivery creation tested; outside-FCT rejected |
+| 2 | Wire UI to dispatch API, real quote rates, FCT boundary | Quote and delivery creation tested; outside-FCT rejected |
 | 3 | OTP auth, roles, shop/rider onboarding, admin approval | Unapproved rider cannot go online |
 | 4 | Matching, delivery lifecycle, codes, photo proof, WebSocket tracking | Two browsers complete a cash delivery |
 | 5 | Paystack, COD ledger, commission, payouts | Replayed webhook does not double credit |

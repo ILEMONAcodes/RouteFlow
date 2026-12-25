@@ -1,14 +1,19 @@
 import enum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Enum, Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, created_at, updated_at, uuid_pk
 
+if TYPE_CHECKING:
+    from app.models.courier import CourierProfile
+    from app.models.delivery import Delivery
+
 
 class UserRole(str, enum.Enum):
-    RIDER = "rider"
-    DRIVER = "driver"
+    CUSTOMER = "customer"
+    COURIER = "courier"
     ADMIN = "admin"
 
 
@@ -19,16 +24,16 @@ class User(Base):
     phone: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
     email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
     full_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    role: Mapped[UserRole] = mapped_column(Enum(UserRole), nullable=False, default=UserRole.RIDER)
+    role: Mapped[UserRole] = mapped_column(Enum(UserRole), nullable=False, default=UserRole.CUSTOMER)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     is_verified: Mapped[bool] = mapped_column(default=False, nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[created_at]
     updated_at: Mapped[updated_at]
 
-    driver_profile: Mapped["DriverProfile"] = relationship(back_populates="user", uselist=False)
-    rider_trips: Mapped[list["Trip"]] = relationship(back_populates="rider", foreign_keys="Trip.rider_id")
-    driver_trips: Mapped[list["Trip"]] = relationship(back_populates="driver", foreign_keys="Trip.driver_id")
+    courier_profile: Mapped["CourierProfile"] = relationship(back_populates="user", uselist=False)
+    customer_deliveries: Mapped[list["Delivery"]] = relationship(back_populates="customer", foreign_keys="Delivery.customer_id")
+    courier_deliveries: Mapped[list["Delivery"]] = relationship(back_populates="courier", foreign_keys="Delivery.courier_id")
 
     __table_args__ = (
         Index("ix_users_phone_active", "phone", "is_active"),

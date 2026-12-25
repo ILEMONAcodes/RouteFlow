@@ -24,8 +24,8 @@ async def initialize_payment(
     token_data=Depends(get_current_user_token),
     service: PaymentService = Depends(get_payment_service),
 ):
-    if token_data.role != "rider":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Rider access required")
+    if token_data.role != "customer":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer access required")
     try:
         return await service.initialize_payment(token_data.sub, data)
     except ValueError as e:
