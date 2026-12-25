@@ -68,6 +68,23 @@ class AuthService:
         now = datetime.now(UTC)
 
         existing_user = await self._get_user_by_phone(phone)
+        # Admin sign-in is existing-admin only. For a missing, non-admin,
+        # or inactive phone, return the same generic success as a real
+        # request but send no SMS and create no usable OTP, so this
+        # endpoint cannot be used to discover admin numbers. The reverse
+        # (admin phone asking for a customer/rider code) is generic too.
+        if role == UserRole.ADMIN and not (
+            existing_user
+            and existing_user.role == UserRole.ADMIN
+            and existing_user.is_active
+        ):
+            return
+        if (
+            existing_user
+            and existing_user.role == UserRole.ADMIN
+            and role != UserRole.ADMIN
+        ):
+            return
         if existing_user and existing_user.role != role:
             label = _ROLE_LABELS[existing_user.role]
             raise AuthError(
@@ -125,6 +142,25 @@ class AuthService:
         phone = normalize_phone(data.phone)
         role = UserRole(data.role)
         now = datetime.now(UTC)
+
+        # Never let a customer/rider code (or no code at all) become an
+        # admin session, and never reveal which case it was. The code, if
+        # one exists for the real role, is left untouched.
+        existing_user = await self._get_user_by_phone(phone)
+        admin_mismatch = role == UserRole.ADMIN and not (
+            existing_user
+            and existing_user.role == UserRole.ADMIN
+            and existing_user.is_active
+        )
+        admin_as_other = (
+            existing_user is not None
+            and existing_user.role == UserRole.ADMIN
+            and role != UserRole.ADMIN
+        )
+        if admin_mismatch or admin_as_other:
+            raise AuthError(
+                "That code is not correct or has expired. Request a new code."
+            )
 
         otps = await self._otps_for_phone(phone)
         if not otps:
@@ -226,6 +262,13 @@ class AuthService:
     async def _get_or_create_user(self, phone: str, role: UserRole) -> tuple[User, bool]:
         user = await self._get_user_by_phone(phone)
         if user:
+            if UserRole.ADMIN in (role, user.role):
+                if user.role != role or not user.is_active:
+                    raise AuthError(
+                        "That code is not correct or has expired. "
+                        "Request a new code."
+                    )
+                return user, False
             if user.role != role:
                 label = _ROLE_LABELS[user.role]
                 raise AuthError(
@@ -235,6 +278,11 @@ class AuthService:
                 raise AuthError("This account is not active. Please contact support.", 403)
             return user, False
 
+        if role == UserRole.ADMIN:
+            # Belt and braces: OTP can never create an admin account.
+            raise AuthError(
+                "That code is not correct or has expired. Request a new code."
+            )
         user = User(phone=phone, full_name="", role=role, is_active=True, is_verified=True)
         self.db.add(user)
         await self.db.flush()

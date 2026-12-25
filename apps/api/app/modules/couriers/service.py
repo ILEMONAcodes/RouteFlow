@@ -1,4 +1,5 @@
-from datetime import UTC, date, datetime, timedelta
+import contextlib
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -6,6 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.storage import (
+    FileStorage,
+    LocalFileStorage,
+    StorageError,
+    get_storage,
+    is_document_key,
+)
+from app.core.time import lagos_period_starts
 from app.models import (
     CourierDocument,
     CourierLocation,
@@ -13,33 +22,58 @@ from app.models import (
     CourierStatus,
     CourierVehicle,
     DocumentStatus,
-    DocumentType,
     LedgerEntry,
     Payout,
     PayoutStatus,
     User,
     UserRole,
 )
+from app.modules.couriers.documents import (
+    REQUIRED_DOCUMENT_TYPES,
+    DocumentError,
+    document_problems,
+    document_response,
+    latest_by_type,
+    new_document_key,
+    parse_document_type,
+    validate_document_file,
+    validate_expiry,
+)
 from app.modules.couriers.schemas import (
     AvailabilityUpdate,
     CourierDocumentResponse,
-    CourierDocumentUpload,
     CourierOnboardingRequest,
     CourierProfileResponse,
     CourierVehicleResponse,
     EarningsResponse,
 )
-
 from app.modules.payments.service import PaymentService
 
 settings = get_settings()
 
 
 class CourierService:
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, storage: FileStorage | None = None):
         self.db = db
+        self._storage = storage
 
-    async def onboard_courier(self, user_id: UUID, data: CourierOnboardingRequest) -> CourierProfileResponse:
+    @property
+    def storage(self) -> FileStorage:
+        if self._storage is None:
+            self._storage = get_storage()
+        return self._storage
+
+    def _storage_or_none(self) -> FileStorage | None:
+        # Profile/list reads should still work if storage is misconfigured;
+        # uploads fail loudly instead (see upload_document).
+        try:
+            return self.storage
+        except StorageError:
+            return None
+
+    async def onboard_courier(
+        self, user_id: UUID, data: CourierOnboardingRequest
+    ) -> CourierProfileResponse:
         user = await self.db.get(User, user_id)
         if not user or user.role != UserRole.COURIER:
             raise ValueError("Courier user not found")
@@ -54,8 +88,11 @@ class CourierService:
             user.full_name = data.full_name
 
         license_expiry = data.license_expiry
-        if license_expiry < date.today():
-            raise ValueError("License has already expired")
+        if license_expiry <= date.today():
+            raise ValueError(
+                "Enter a riding licence expiry date in the future. "
+                "An expired licence cannot be approved."
+            )
 
         profile = CourierProfile(
             user_id=user_id,
@@ -90,7 +127,10 @@ class CourierService:
             raise ValueError("Rider profile not found")
 
         vehicles_result = await self.db.execute(
-            select(CourierVehicle).where(CourierVehicle.courier_id == profile.id, CourierVehicle.is_active == True)
+            select(CourierVehicle).where(
+                CourierVehicle.courier_id == profile.id,
+                CourierVehicle.is_active.is_(True),
+            )
         )
         vehicles = vehicles_result.scalars().all()
 
@@ -113,24 +153,150 @@ class CourierService:
             is_online=profile.is_online,
             current_lat=float(profile.current_lat) if profile.current_lat else None,
             current_lng=float(profile.current_lng) if profile.current_lng else None,
+            last_location_update=profile.last_location_update,
             vehicles=[CourierVehicleResponse.model_validate(v) for v in vehicles],
-            documents=[CourierDocumentResponse.model_validate(d) for d in documents],
+            documents=self._document_responses(list(documents)),
         )
 
-    async def upload_document(self, user_id: UUID, data: CourierDocumentUpload) -> CourierDocumentResponse:
+    def _document_responses(
+        self, documents: list[CourierDocument]
+    ) -> list[CourierDocumentResponse]:
+        by_type = latest_by_type(documents)
+        ordered = [by_type[t] for t in REQUIRED_DOCUMENT_TYPES if t in by_type]
+        ordered.extend(
+            doc for doc_type, doc in by_type.items()
+            if doc_type not in REQUIRED_DOCUMENT_TYPES
+        )
+        storage = self._storage_or_none()
+        return [document_response(doc, storage) for doc in ordered]
+
+    async def list_documents(self, user_id: UUID) -> list[CourierDocumentResponse]:
         profile = await self._get_profile_by_user(user_id)
-        doc = CourierDocument(
-            courier_id=profile.id,
-            document_type=DocumentType(data.document_type),
-            file_path=data.file_path,
-            expiry_date=data.expiry_date,
-            status=DocumentStatus.PENDING,
+        result = await self.db.execute(
+            select(CourierDocument).where(CourierDocument.courier_id == profile.id)
         )
-        self.db.add(doc)
-        await self.db.flush()
-        return CourierDocumentResponse.model_validate(doc)
+        return self._document_responses(list(result.scalars().all()))
 
-    async def update_availability(self, user_id: UUID, data: AvailabilityUpdate) -> CourierProfileResponse:
+    async def upload_document(
+        self,
+        user_id: UUID,
+        document_type_value: str,
+        expiry_date: date | None,
+        data: bytes,
+        content_type: str | None,
+    ) -> CourierDocumentResponse:
+        """Store one rider document privately and reset it to pending.
+
+        Re-uploading the same type replaces the file on the same row,
+        clears any rejection/review, and — for a required document on an
+        approved rider — forces the rider offline until an admin
+        re-approves it. The profile status itself stays approved; the
+        document gate is what blocks going online again.
+        """
+        profile = await self._get_profile_by_user(user_id)
+        document_type = parse_document_type(document_type_value)
+        validate_expiry(document_type, expiry_date)
+        extension, canonical_type = validate_document_file(data, content_type)
+        try:
+            storage = self.storage
+        except StorageError as exc:
+            raise DocumentError(str(exc), 503) from exc
+
+        key = new_document_key(profile.id, document_type, extension)
+        try:
+            storage.put(key, data, canonical_type)
+        except StorageError as exc:
+            raise DocumentError(str(exc), 503) from exc
+
+        result = await self.db.execute(
+            select(CourierDocument).where(
+                CourierDocument.courier_id == profile.id,
+                CourierDocument.document_type == document_type,
+            )
+        )
+        existing = list(result.scalars().all())
+        document = latest_by_type(existing).get(document_type)
+        old_keys = [doc.file_path for doc in existing if is_document_key(doc.file_path)]
+        try:
+            if document is None:
+                document = CourierDocument(
+                    courier_id=profile.id,
+                    document_type=document_type,
+                    file_path=key,
+                    expiry_date=expiry_date,
+                    status=DocumentStatus.PENDING,
+                )
+                self.db.add(document)
+            else:
+                document.file_path = key
+                document.expiry_date = expiry_date
+                document.status = DocumentStatus.PENDING
+                document.rejection_reason = None
+                document.reviewed_by = None
+                document.reviewed_at = None
+                document.updated_at = datetime.now(UTC)
+            # Collapse any legacy duplicate rows for this type.
+            for duplicate in existing:
+                if duplicate is not document and hasattr(self.db, "delete"):
+                    await self.db.delete(duplicate)
+            if (
+                profile.status == CourierStatus.APPROVED
+                and document_type in REQUIRED_DOCUMENT_TYPES
+            ):
+                await self.force_offline(profile)
+            await self.db.flush()
+        except Exception:
+            storage.delete(key)
+            raise
+        for old_key in old_keys:
+            if old_key != key:
+                storage.delete(old_key)
+        return document_response(document, storage)
+
+    async def get_document_file(
+        self, key: str, user_id: UUID, user_role: str
+    ) -> tuple[bytes, str]:
+        """Read a locally stored rider document after an ownership check.
+
+        Owner rider or admin only. Everyone else gets the same 404 as a
+        missing/malformed key, so document existence is not leaked.
+        With S3 configured, responses carry presigned URLs instead.
+        """
+        if not is_document_key(key):
+            raise DocumentError("We could not find that document.", 404)
+        result = await self.db.execute(
+            select(CourierDocument).where(CourierDocument.file_path == key)
+        )
+        document = result.scalars().first()
+        if document is None:
+            raise DocumentError("We could not find that document.", 404)
+        profile = await self.db.get(CourierProfile, document.courier_id)
+        is_owner = (
+            user_role == "courier"
+            and profile is not None
+            and profile.user_id == user_id
+        )
+        if not is_owner and user_role != "admin":
+            raise DocumentError("We could not find that document.", 404)
+        storage = self._storage_or_none()
+        if not isinstance(storage, LocalFileStorage):
+            raise DocumentError("We could not find that document.", 404)
+        try:
+            return storage.read(key)
+        except StorageError as exc:
+            raise DocumentError("We could not find that document.", 404) from exc
+
+    async def force_offline(self, profile: CourierProfile) -> None:
+        """Take a rider offline in the DB and clear Redis presence."""
+        was_online = profile.is_online
+        profile.is_online = False
+        if was_online:
+            with contextlib.suppress(Exception):
+                await self._update_redis_location(profile.user_id, None, None, False)
+
+    async def update_availability(
+        self, user_id: UUID, data: AvailabilityUpdate
+    ) -> CourierProfileResponse:
         profile = await self._get_profile_by_user(user_id)
 
         if data.is_online:
@@ -138,7 +304,7 @@ class CourierService:
                 raise ValueError(
                     "You cannot go online yet. Your rider account is still waiting for approval."
                 )
-            if not await self._has_valid_documents(profile.id):
+            if not await self._has_valid_documents(profile):
                 raise ValueError(
                     "You cannot go online yet. Your documents must be approved and not expired."
                 )
@@ -179,10 +345,8 @@ class CourierService:
         the wallet balance is below zero (COD cash owed).
         """
         await self._get_profile_by_user(user_id)  # 404 if no courier profile
-        now = datetime.now(UTC)
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        week_start = today_start - timedelta(days=today_start.weekday())
-        month_start = today_start.replace(day=1)
+        # Africa/Lagos calendar boundaries: Abuja "today", not UTC today.
+        today_start, week_start, month_start = lagos_period_starts()
 
         result = await self.db.execute(
             select(LedgerEntry).where(LedgerEntry.user_id == user_id)
@@ -231,29 +395,19 @@ class CourierService:
             raise ValueError("Rider profile not found")
         return profile
 
-    async def _has_valid_documents(self, courier_id: UUID) -> bool:
-        required_types = [
-            DocumentType.OPERATING_PERMIT,
-            DocumentType.COURIER_ID,
-            DocumentType.RIDING_LICENSE,
-            DocumentType.VEHICLE_INSURANCE,
-            DocumentType.VEHICLE_INSPECTION,
-            DocumentType.PROFILE_PHOTO,
-        ]
+    async def _has_valid_documents(self, profile: CourierProfile) -> bool:
         result = await self.db.execute(
-            select(CourierDocument).where(CourierDocument.courier_id == courier_id)
+            select(CourierDocument).where(CourierDocument.courier_id == profile.id)
         )
-        docs = {d.document_type: d for d in result.scalars().all()}
+        return not document_problems(profile, list(result.scalars().all()))
 
-        for req_type in required_types:
-            doc = docs.get(req_type)
-            if not doc or doc.status != DocumentStatus.APPROVED:
-                return False
-            if doc.expiry_date and doc.expiry_date < date.today():
-                return False
-        return True
-
-    async def _update_redis_location(self, user_id: UUID, lat: float | None, lng: float | None, is_online: bool):
+    async def _update_redis_location(
+        self,
+        user_id: UUID,
+        lat: float | None,
+        lng: float | None,
+        is_online: bool,
+    ):
         from app.core.redis import get_redis_client
         redis = get_redis_client()
         if not redis:

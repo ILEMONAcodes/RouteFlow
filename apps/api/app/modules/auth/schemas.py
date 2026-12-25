@@ -4,9 +4,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.auth.phone import normalize_phone
 
-# Admin is deliberately absent: admins are created by an operator script,
-# never by self-registering through OTP.
-AuthRole = Literal["customer", "courier"]
+# Admin OTP is sign-in only for an admin already created by the operator
+# script. The service never creates or promotes an admin through OTP and
+# answers generically for every other phone (no account enumeration).
+AuthRole = Literal["customer", "courier", "admin"]
 
 
 class OTPRequest(BaseModel):

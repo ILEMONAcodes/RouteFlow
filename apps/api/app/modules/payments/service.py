@@ -25,6 +25,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import add_audit
 from app.core.config import Settings, get_settings
 from app.models import (
     Delivery,
@@ -41,6 +42,7 @@ from app.models import (
     UserRole,
     WhoPays,
 )
+from app.modules.auth.phone import normalize_phone
 from app.modules.payments.ledger import LedgerLine, LedgerWriter
 from app.modules.payments.money import (
     format_naira,
@@ -750,8 +752,14 @@ class PaymentService:
     # -- payouts -------------------------------------------------------------
 
     @staticmethod
-    def _payout_response(payout: Payout) -> PayoutResponse:
-        return PayoutResponse.model_validate(payout)
+    def _payout_response(
+        payout: Payout, courier: User | None = None
+    ) -> PayoutResponse:
+        response = PayoutResponse.model_validate(payout)
+        if courier is not None:
+            response.courier_name = courier.full_name
+            response.courier_phone = courier.phone
+        return response
 
     async def request_payout(
         self,
@@ -831,7 +839,13 @@ class PaymentService:
             except ValueError as exc:
                 raise PaymentError("Choose pending, paid, or rejected.") from exc
         result = await self.db.execute(query)
-        return [self._payout_response(p) for p in result.scalars().all()]
+        payouts = list(result.scalars().all())
+        users_result = await self.db.execute(select(User))
+        users = {user.id: user for user in users_result.scalars().all()}
+        return [
+            self._payout_response(payout, users.get(payout.courier_id))
+            for payout in payouts
+        ]
 
     async def review_payout(
         self,
@@ -867,35 +881,61 @@ class PaymentService:
                     metadata={"payout_id": str(payout.id), "note": note},
                 ),
             )
+        add_audit(
+            self.db,
+            actor_id=admin_id,
+            action="payout.approve" if approve else "payout.reject",
+            resource_type="payout",
+            resource_id=payout.id,
+            changes={
+                "courier_id": str(payout.courier_id),
+                "amount_kobo": payout.amount_kobo,
+                "status": payout.status.value,
+                "note": note,
+            },
+        )
         await self.db.flush()
-        return self._payout_response(payout)
+        courier = await self.db.get(User, payout.courier_id)
+        return self._payout_response(payout, courier)
 
     async def record_manual_remittance(
         self, admin_id: UUID, data: ManualRemittanceRequest
     ) -> ManualRemittanceResponse:
-        courier = await self.db.get(User, data.courier_id)
+        courier = None
+        if data.courier_id is not None:
+            courier = await self.db.get(User, data.courier_id)
+        elif data.courier_phone:
+            try:
+                phone = normalize_phone(data.courier_phone)
+            except ValueError as exc:
+                raise PaymentError(
+                    "Enter a valid Nigerian rider phone number."
+                ) from exc
+            result = await self.db.execute(select(User).where(User.phone == phone))
+            courier = result.scalars().first()
         if not courier or courier.role != UserRole.COURIER:
             raise PaymentNotFoundError("We could not find that rider.")
+        courier_id = courier.id
         ledger_reference = f"manual-remittance:{data.reference}"
         existing = await self.ledger.existing(ledger_reference)
         if existing is not None:
             if (
-                existing.user_id != data.courier_id
+                existing.user_id != courier_id
                 or existing.amount_kobo != data.amount_kobo
             ):
                 raise PaymentConflictError(
                     "That remittance reference was already recorded for a "
                     "different rider or amount."
                 )
-            balance = await self.ledger.balance(data.courier_id)
+            balance = await self.ledger.balance(courier_id)
             return ManualRemittanceResponse(
-                courier_id=str(data.courier_id),
+                courier_id=str(courier_id),
                 amount_kobo=data.amount_kobo,
                 reference=data.reference,
                 balance_kobo=balance,
                 owed_kobo=max(0, -balance),
             )
-        balance = await self.ledger.balance(data.courier_id, lock=True)
+        balance = await self.ledger.balance(courier_id, lock=True)
         owed = max(0, -balance)
         if data.amount_kobo > owed:
             raise PaymentError(
@@ -904,7 +944,7 @@ class PaymentService:
             )
         payment = Payment(
             delivery_id=None,
-            user_id=data.courier_id,
+            user_id=courier_id,
             purpose=PaymentPurpose.REMITTANCE,
             provider=PaymentProvider.MANUAL,
             status=PaymentStatus.SUCCESS,
@@ -919,7 +959,7 @@ class PaymentService:
         self.db.add(payment)
         await self.db.flush()
         await self.ledger.append(
-            data.courier_id,
+            courier_id,
             LedgerLine(
                 entry_type="manual_remittance",
                 amount_kobo=data.amount_kobo,
@@ -928,9 +968,23 @@ class PaymentService:
                 metadata={"admin_id": str(admin_id), "note": data.note},
             ),
         )
+        add_audit(
+            self.db,
+            actor_id=admin_id,
+            action="remittance.manual_record",
+            resource_type="ledger_entry",
+            resource_id=None,
+            changes={
+                "courier_id": str(courier_id),
+                "amount_kobo": data.amount_kobo,
+                "reference": data.reference,
+                "note": data.note,
+            },
+        )
+        await self.db.flush()
         new_balance = balance + data.amount_kobo
         return ManualRemittanceResponse(
-            courier_id=str(data.courier_id),
+            courier_id=str(courier_id),
             amount_kobo=data.amount_kobo,
             reference=data.reference,
             balance_kobo=new_balance,

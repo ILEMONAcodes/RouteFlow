@@ -19,12 +19,12 @@ delivery, and cash-on-delivery records for shops.
 
 | Part | State |
 |---|---|
-| Customer PWA, rider mode, desktop dashboard | Customer + rider flows wired to the API; desktop dashboard still example data |
+| Customer PWA, rider mode, desktop dashboard | Customer + rider flows wired to the API; desktop dashboard is real admin data (overview, deliveries, riders/documents, money, price rules, incidents) behind admin sign-in |
 | Backend (FastAPI) | Dispatch modules: deliveries, couriers, customers, quotes, auth |
 | Frontend ↔ backend wiring | Live quotes, phone OTP auth, real delivery creation / rider accept / pickup + receiver codes, WebSocket live tracking + photo proof, with polling fallback |
-| Auth | Phone OTP sign-in wired for customers/shops and riders, with onboarding and admin approval state; guests can browse and get prices, sign-in is required to request a rider |
+| Auth | Phone OTP sign-in wired for customers/shops, riders, and existing admins (admin OTP never creates/promotes an account); guests can browse and get prices, sign-in is required to request a rider |
 | Photo proof, live location | Wired: rider pickup + delivery photos are required gates; live rider marker over WebSocket with REST/polling fallback |
-| Payments | Wired: Paystack card/transfer checkout + verify/webhook, COD goods cash, commission ledger, rider wallet/remittance/payout requests, refunds on cancel. Needs owner Paystack test keys to exercise live; dashboard Wallet & COD still example data |
+| Payments | Wired: Paystack card/transfer checkout + verify/webhook, COD goods cash, commission ledger, rider wallet/remittance/payout requests, refunds on cancel. Needs owner Paystack test keys to exercise live; dashboard Money view shows real payouts/COD owed |
 | Service worker / offline PWA | Planned |
 
 Signed-in customers book real deliveries and approved online riders accept
@@ -40,16 +40,20 @@ ever shown to the customer who booked — the API never sends them to the
 rider, who must ask for them in person. An unaccepted instant request
 stays open for the matching window (15 minutes by default), then expires;
 scheduled deliveries open to riders 60 minutes before pickup. The desktop
-dashboard, rider bookings, and recent-delivery lists are
-still labelled prototype examples (`apps/web/src/lib/mock/dispatch.ts`);
-the customer wallet, rider earnings, and rider wallet are real
-ledger/payment figures for signed-in users (guests see a sign-in prompt,
-never example money).
+dashboard (`/dashboard`) is real admin data only — guests see an admin
+sign-in, never example ops figures. Rider bookings/recent-delivery lists
+in the PWA are still labelled prototype examples
+(`apps/web/src/lib/mock/dispatch.ts`); the customer wallet, rider
+earnings, and rider wallet are real ledger/payment figures for signed-in
+users (guests see a sign-in prompt, never example money).
 Prices come from
 `POST /v1/pricing/quotes` when the backend is running; when it is not, the
 booking flow falls back to clearly labelled example prices. The rates behind
-the quote endpoint are placeholder examples matching the prototype — the
-owner must set real rates in the `price_rules` table before launch. Quote
+the quote endpoint are placeholder examples matching the prototype until
+the owner sets real rates in the dashboard **Price rules** view (bike/car/
+van base, per-km, service fee, minimum; placeholder defaults are badged
+as such). Saving creates the database rule and new quotes use it
+immediately. Quote
 distance is estimated road distance (straight line scaled by a road factor)
 until a routing provider is wired in, and the FCT check uses an approximate
 bounding box until the PostGIS service-area polygon is seeded. The map is a
@@ -64,17 +68,32 @@ logged-out refresh token stays valid until it expires — run Redis in
 production). In development with no `TERMII_API_KEY`, the code is printed
 to the API console so sign-in can be tested; in production with no Termii
 key, requesting a code fails instead of printing it. Real SMS needs
-`TERMII_API_KEY` and an approved `TERMII_SENDER_ID`. Rider document photo
-upload is not built yet: riders complete licence/vehicle details, see the
-documents that will be required, and stay in a pending-approval state —
-the API refuses to let an unapproved rider go online. Admin accounts
-cannot self-register; create one with the operator script (admin sign-in
-arrives with the admin dashboard phase, so for now admin is API/seed only):
+`TERMII_API_KEY` and an approved `TERMII_SENDER_ID`.
+
+Riders upload six required documents (operating permit, courier ID,
+riding licence, vehicle insurance, vehicle inspection, profile photo;
+JPEG/PNG/WebP/PDF, max 10MB, expiry date required for the dated papers)
+during onboarding or from the rider Profile tab. Files are private
+(server-generated storage keys, signed S3 URLs in production,
+authenticated local endpoint in development; owner rider or admin only).
+Replacing a required document resets it to waiting-for-review and takes
+an approved rider offline until it is re-approved. The API refuses to
+let a rider go online unless the account is approved and every required
+document is approved and unexpired.
+
+Admin accounts cannot self-register. Create one with the operator
+script, then sign in at `/dashboard` with that phone number:
 
 ```bash
 cd apps/api
 python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
 ```
+
+Admin OTP is existing-admin only: requesting a code for a missing,
+customer, rider, or inactive number returns the same generic response
+but sends no SMS and creates no usable code, so admin numbers cannot be
+discovered through the sign-in form. OTP can never create or promote an
+admin.
 
 ## What the app does
 
@@ -96,11 +115,20 @@ python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
   Dropping a job before pickup releases it to other riders. Guest and
   unapproved riders see labelled example requests and bookings; a
   signed-in rider's Earnings tab is the real wallet (earnings after
-  commission, cash owed, remit online, payout requests).
-- **Desktop dashboard** (`/dashboard`): example jobs queue with
-  needs-attention filters, Abuja map, job detail timeline, create-delivery
-  drawer with live pricing, riders list, and Wallet & COD view. Dashboard
-  jobs are not wired to the API yet.
+  commission, cash owed, remit online, payout requests), and the Profile
+  tab is where documents are uploaded/replaced and approval status is
+  refreshed.
+- **Admin dashboard** (`/dashboard`): real-data overview (Africa/Lagos
+  day; revenue = commission + service fees on deliveries completed
+  today, GMV = delivered totals, COD owed = negative rider wallet
+  balances), needs-attention list, delivery search/filter/detail with
+  timeline and photos (pickup/receiver codes are never shown to admin),
+  cancel with reason for requested/assigned jobs, rider approval with
+  per-document view/approve/reject, suspend/reinstate, payout review
+  (mark paid only after ops sends the manual bank transfer), manual cash
+  remittance by rider phone/ID, price-rule editing, and incidents with
+  an honest empty state. Admin actions are audit-logged. There is no
+  admin create-delivery drawer and no live fleet map.
 
 Every delivery has landmark-friendly pickup and drop-off, package type and
 quantity, receiver name and phone, a gate/estate instruction, vehicle type,
@@ -109,9 +137,10 @@ delivery photo proof. The receiver code is shared only when the parcel
 arrives. Photos are private: stored under random keys (never public
 URLs), served by short-lived signed links from S3 in production or an
 authenticated endpoint for local development storage, and only to the
-customer who booked, the assigned rider, or an admin. Client-supplied
-photo URLs are never trusted. EXIF/location metadata is not stripped
-yet — that is a launch TODO (see below).
+customer who booked, the assigned rider, or an admin; rider documents
+only to the owner rider or an admin. Client-supplied photo/document
+paths are never trusted. EXIF/location metadata is not stripped yet —
+that is a launch TODO (see below).
 
 ## Stack
 
@@ -281,11 +310,11 @@ keys in the repo. To test with your own **test** keys:
    or the tunnel webhook, so set the webhook up before production.
 
 Ops process: riders remit COD cash online or at the office (admin
-records manual remittances with a reference); payout requests are
-checked against the ledger, paid by manual bank transfer, then approved
-in the admin API (reject returns the hold with a note). The desktop
-dashboard Wallet & COD view is still example data — use the rider
-wallet and admin API figures, not the dashboard, for real money.
+records manual remittances by rider phone/ID with a receipt reference in
+the dashboard Money view); payout requests are checked against the
+ledger, paid by manual bank transfer, then marked paid in the dashboard
+(reject returns the hold with a note). Dashboard money figures are the
+real ledger/payout figures.
 
 ## Test a real delivery locally (two browsers)
 
@@ -300,9 +329,11 @@ the API console (`docker-compose logs -f api`).
    choose “I am a rider”, sign in with the rider phone number, and finish
    licence/vehicle onboarding. The account will say it is waiting for
    approval.
-2. Approve that rider for local testing only (refuses to run in
-   production; production approval stays with the admin API until the
-   admin dashboard and document upload exist):
+2. Approve that rider. The real flow is: rider uploads all six documents
+   (onboarding or Profile tab), admin reviews each document and approves
+   the rider in `/dashboard` (see "Admin dashboard local test" below).
+   For a quick local shortcut only, this dev script skips document
+   review (refuses to run in production):
 
    ```bash
    cd apps/api
@@ -351,6 +382,47 @@ running), rider dropping the job before pickup (it returns to available
 requests), customer cancelling while finding a rider, and booking with the
 API stopped (plain error with retry, never a fake booking).
 
+## Admin dashboard local test (documents → approval → price change)
+
+No schema change was needed for the admin/document phase (document rows
+store the private storage key in the existing `file_path` column), so an
+existing database on the current initial migration does not need
+recreating for this phase.
+
+1. Start the stack (Docker above, or Postgres + Redis + API + web).
+2. Create the admin (once), using a phone number that is not already a
+   customer/rider account:
+
+   ```bash
+   cd apps/api
+   python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
+   # Docker: docker-compose exec api python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
+   ```
+
+3. Open http://localhost:3000/dashboard, enter the admin phone number,
+   and enter the OTP code from the API console in development
+   (`docker-compose logs -f api`). A customer/rider number gets the same
+   "if this belongs to an admin account" message but no code is sent.
+4. In another browser/private window, open http://localhost:3000, choose
+   "I am a rider", sign in with a different number, finish rider details,
+   then upload all six documents (photo or PDF; add expiry dates where
+   asked). Each one shows "Waiting for review".
+5. Back in the dashboard, open **Riders → Pending**, select the rider,
+   **View** each document, and **Approve** it (or reject with a reason
+   and watch the rider see that reason after Refresh in the Profile
+   tab). When all six are approved, **Approve rider** becomes available.
+6. In the rider browser, open the Profile tab, tap **Refresh** (status
+   becomes approved/ready), then **Go online** and allow location.
+7. In the dashboard **Price rules** view, change the bike base price and
+   save. Book a new customer delivery (or re-open the booking price
+   step): the quote uses the new rate. Until you save, the badge says
+   "Placeholder example" — those are not final business rates.
+8. Optional money check: complete a COD delivery, then in **Money**
+   record a cash remittance by the rider's phone number with a receipt
+   reference and watch COD owed fall. Payouts appear there after a rider
+   requests one from Earnings; only mark paid after sending the bank
+   transfer yourself.
+
 ## API
 
 Prefix `/v1`. Main route groups:
@@ -366,15 +438,25 @@ POST /v1/deliveries/{id}/complete POST /v1/deliveries/{id}/cancel
 POST /v1/deliveries/{id}/photos  (multipart: kind=parcel|pickup|proof)
 WS   /v1/ws                      (auth first message, then subscribe/location)
 POST /v1/couriers/location       (REST fallback for rider location)
-GET  /v1/files/{key}             (local-dev photos only; S3 uses signed URLs)
+GET  /v1/files/{key}             (local-dev photos/documents; S3 uses signed URLs)
+POST /v1/couriers/documents      (multipart rider document upload)
+GET  /v1/couriers/me/documents   (own document statuses)
 POST /v1/payments/initialize     GET  /v1/payments/verify/{reference}
 POST /v1/payments/remittance/initialize
 GET  /v1/payments/wallet         GET  /v1/payments/wallet/entries
 POST /v1/payments/payouts        GET  /v1/payments/payouts
 POST /v1/payments/webhooks/paystack  (raw-body HMAC-SHA512 signature)
 GET  /v1/couriers/earnings       (real ledger totals)
+GET  /v1/admin/overview          (Lagos-day KPIs, needs-attention counts)
+GET  /v1/admin/couriers          GET  /v1/admin/couriers/{id}
+POST /v1/admin/couriers/{id}/approve|reject|suspend|reinstate
+PUT  /v1/admin/couriers/documents/{id}  (approve/reject, reason on reject)
+GET  /v1/admin/deliveries        GET  /v1/admin/deliveries/{id}
+POST /v1/admin/deliveries/{id}/cancel   (requested/assigned, with reason)
 GET  /v1/admin/payouts           POST /v1/admin/payouts/{id}/approve|reject
-POST /v1/admin/remittances       (manual cash remittance, admin only)
+POST /v1/admin/remittances       (manual cash remittance by phone/ID)
+GET  /v1/admin/price-rules       PUT  /v1/admin/price-rules/{vehicle_type}
+GET  /v1/admin/incidents
 /v1/customers   /v1/ratings      /v1/safety
 ```
 
@@ -417,17 +499,19 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 
 ## Roadmap
 
-1. ✅ Dispatch PWA, rider mode, desktop dashboard (example data)
+1. ✅ Dispatch PWA, rider mode, desktop dashboard
 2. ✅ Repo cleanup and backend rename to dispatch
 3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon
-4. ✅ Phone OTP auth, shop/rider onboarding, admin approval state (document photo upload and admin dashboard still to come)
+4. ✅ Phone OTP auth, shop/rider onboarding, admin approval state
 5. ✅ Real delivery creation, rider accept, pickup/receiver codes
-6. ✅ WebSocket live tracking + photo proof (polling/REST fallback; rider
-   document upload is separate and still to come)
+6. ✅ WebSocket live tracking + photo proof (polling/REST fallback)
 7. ✅ Paystack payments, cash-on-delivery ledger, commission, payouts
    (manual ops payout; live test needs owner Paystack test keys)
-8. Ratings, share tracking, notifications, admin tools
-9. Service worker/offline support; rider app wrapper for background location
+8. ✅ Admin dashboard (real data) + rider document upload/approval,
+   price-rule editing, audit-logged admin actions
+9. Ratings, share tracking, notifications (including rider approval and
+   receiver-code messages)
+10. Service worker/offline support; rider app wrapper for background location
 
 A browser cannot reliably send location while the screen is off, so before
 real riders rely on it, the rider app needs a Capacitor/native wrapper with
@@ -441,13 +525,14 @@ background location.
   only when approved and no document is expired.
 - Nigeria Data Protection Act 2023: consent, privacy notice, limited
   retention, account deletion.
-- Photo storage: production needs a **private** S3 bucket
+- Photo/document storage: production needs a **private** S3 bucket
   (`S3_ACCESS_KEY` + `S3_SECRET_KEY`, plus `S3_BUCKET`/`S3_REGION` and
   `S3_ENDPOINT` for S3-compatible providers); uploads fail loudly without
   it rather than writing to local disk. Local development stores photos
-  under `UPLOAD_DIR` (default `uploads/` in `apps/api`, gitignored) and
-  serves them only through the authenticated file endpoint.
-- Strip EXIF/location metadata from uploaded photos before launch
+  and rider documents under `UPLOAD_DIR` (default `uploads/` in
+  `apps/api`, gitignored) and serves them only through the authenticated
+  file endpoint.
+- Strip EXIF/location metadata from uploaded photos/documents before launch
   (needs an image library such as Pillow; not done yet, so do not claim
   it). Redis is required in production for multi-instance live events,
   refresh-token revocation, and code attempt limits.

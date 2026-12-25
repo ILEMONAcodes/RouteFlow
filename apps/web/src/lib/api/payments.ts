@@ -76,6 +76,8 @@ export interface Wallet {
 export interface Payout {
   id: string;
   courier_id: string;
+  courier_name?: string | null;
+  courier_phone?: string | null;
   amount_kobo: number;
   bank_name: string;
   account_number: string;

@@ -72,14 +72,18 @@ Before real riders use it, the rider app must be wrapped with Capacitor
 offline PWA support is a planned step, not yet added.
 
 **Prototype data:** clearly named mock data in `apps/web/src/lib/mock/`
-with realistic Abuja examples still powers the desktop dashboard (including
-its Wallet & COD view), rider bookings, and recent-delivery lists — label
-it as examples wherever it shows. The signed-in customer wallet, rider
-earnings, and rider wallet are real ledger/payment figures; guests see a
-sign-in prompt, never example money. Booking prices come from `POST /v1/pricing/quotes` when
-the API is running and fall back to labelled example prices when it is not.
+with realistic Abuja examples still powers rider bookings and
+recent-delivery lists — label it as examples wherever it shows. The
+desktop dashboard (`/dashboard`) is real admin data only behind admin
+sign-in; guests see sign-in, never example ops figures. The signed-in
+customer wallet, rider earnings, and rider wallet are real
+ledger/payment figures; guests see a sign-in prompt, never example
+money. Booking prices come from `POST /v1/pricing/quotes` when the API
+is running and fall back to labelled example prices when it is not.
 Phone OTP auth is wired (customer and rider onboarding, pending-approval
-state; document photo upload not built yet, so never fake an upload).
+state, rider document upload/approval, and existing-admin-only dashboard
+sign-in; OTP never creates or promotes an admin and admin OTP requests
+for other numbers answer generically with no SMS/code).
 Delivery creation, rider accept, and pickup/receiver codes are wired end
 to end, with authenticated WebSocket live tracking (status + rider
 location; polling/REST fallback) and photo proof (customer parcel photo
@@ -90,13 +94,22 @@ the Paystack API with mocked HTTP in tests; no live Paystack transaction
 has been run yet (owner test keys still needed), and with no secret key
 checkout fails plainly. Never fake a booking, a rider, a live marker, a
 photo, or a payment when the API or Paystack is offline/unconfigured.
-Rider document upload is still not built and must not reuse the delivery
-photo endpoint.
+Rider documents upload through `POST /v1/couriers/documents` (multipart,
+magic-byte checked, private storage; never a client-supplied path) and
+are approved/rejected per document in the dashboard; replacing a
+required document resets it to pending and forces an approved rider
+offline until re-approved.
 Codes are shown only to the customer who booked; the API never sends them
-to the rider. Guests may browse and price a delivery; requesting a rider
-requires sign-in. The default rates behind the quote endpoint are
-placeholder examples, not real rates, until the owner sets `price_rules`.
-Do not present mock figures as real business stats.
+to the rider or to admin. Guests may browse and price a delivery;
+requesting a rider requires sign-in. The default rates behind the quote
+endpoint are placeholder examples, not real rates, until the owner saves
+real rates in the dashboard Price rules view (effective rules flag
+`is_default`; saving creates the `price_rules` row). Admin actions
+(document/rider review, payout review, manual remittance, price change,
+delivery cancel) write `audit_logs` rows. Overview money uses the
+Africa/Lagos day: revenue is commission + service fees on deliveries
+completed today, GMV is delivered totals, COD owed is negative rider
+wallet balances. Do not present mock figures as real business stats.
 
 ## 4. Structure
 
@@ -112,7 +125,7 @@ apps/
     app/           / (customer + rider PWA), /dashboard, /payment/callback
     features/      dispatch (DispatchApp, Dashboard)
     components/    Logo, AbujaMap
-    lib/           money, api/ (quote/auth/delivery/live/payments clients), mock/
+    lib/           money, api/ (quote/auth/delivery/live/payments/admin clients), mock/
 ```
 
 Backend code calls the rider a `courier` for clarity; UI copy says rider.
@@ -209,15 +222,18 @@ POST /deliveries/{id}/accept  POST /deliveries/{id}/arrive
 POST /deliveries/{id}/pickup  POST /deliveries/{id}/in-transit
 POST /deliveries/{id}/complete POST /deliveries/{id}/fail
 POST /ratings/deliveries/{id} POST /safety/share-delivery
-POST /couriers/documents      PUT  /couriers/availability
+POST /couriers/documents      GET  /couriers/me/documents
+PUT  /couriers/availability
 GET  /couriers/earnings       POST /payments/initialize
 GET  /payments/verify/{ref}   POST /payments/remittance/initialize
 GET  /payments/wallet         GET  /payments/wallet/entries
 POST /payments/payouts        GET  /payments/payouts
 POST /payments/webhooks/paystack  (raw-body HMAC-SHA512, secret key)
-POST /pricing/quotes          /admin/* couriers, documents, deliveries,
-                              price rules, payouts (list/approve/reject),
-                              remittances (manual cash), incident alerts
+POST /pricing/quotes          /admin/* overview, couriers (+approve/reject/
+                              suspend/reinstate), document review, deliveries
+                              (+detail/cancel), price rules (effective +
+                              create-or-update), payouts (list/approve/reject),
+                              remittances (manual cash by phone/ID), incidents
 WS  /ws    delivery status, rider position
 ```
 
@@ -236,7 +252,13 @@ through Redis so more than one API instance works.
   transaction server-side: success only on status success + exact amount
   + NGN + matching reference. No key means plain 503, never a fake
   checkout. Card details never touch RouteFlow (hosted checkout).
-- Rider documents and proof photos are private files served by expiring links.
+- Rider documents and proof photos are private files served by expiring
+  signed links (S3) or the authenticated local file endpoint (owner/admin
+  for documents; booking customer/assigned rider/admin for photos).
+  Malformed/traversal keys are rejected before touching disk.
+- Admin accounts come only from `scripts/create_admin.py`. Admin OTP
+  sign-in works only for an existing active admin; other numbers get a
+  generic response with no SMS and no usable code (no enumeration).
 - Customers see rider photo, name, plate, vehicle and colour before pickup.
 - Share-tracking links expire. Support contact is reachable from tracking.
 - Never log OTPs, tokens, card data or ID numbers. Secrets come from the
@@ -312,11 +334,15 @@ second, detail panel third.
 
 ### Desktop dashboard
 
-Sidebar, search by ID/place/receiver/rider, KPI strip, jobs queue with
-All / Needs attention / In transit / Delivered filters, live map with the
-selected route, job detail panel with timeline and actions, create-delivery
-drawer with live pricing, riders view, Wallet & COD view. Needs-attention
-reasons in plain words ("No rider yet · waiting 12 min").
+Admin sign-in gate, then sidebar: Overview KPI cards + needs-attention
+list, Deliveries (status filter, search by ID/receiver/phone/address/
+rider, detail panel with timeline/photos/cancel-with-reason), Riders
+(filter/search, document view/approve/reject, approve/reject/suspend/
+reinstate), Money (payout review after manual bank transfer, manual
+cash remittance, COD owed), Price rules (naira forms, placeholder-default
+badge), Incidents (honest empty state). No mock jobs/riders/wallet
+figures, no admin create-delivery drawer, no fake fleet map.
+Needs-attention reasons in plain words ("No rider yet · waiting 12 min").
 
 ### Every screen needs
 
@@ -361,8 +387,9 @@ Finish and test each phase before the next.
 | 4 | Matching, delivery lifecycle, codes | Two browsers complete a cash delivery |
 | 5 | WebSocket tracking, photo proof | Live marker + required pickup/proof photos |
 | 6 | Paystack, COD ledger, commission, payouts | Replayed webhook does not double credit (mocked Paystack; live test keys pending) |
-| 7 | Ratings, share tracking, admin, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
-| 8 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
+| 7 | Admin dashboard (real data), rider document upload/approval, price-rule editing | Admin approves documents + rider; rider goes online; quote reflects saved rate (stub tests; live E2E pending owner run) |
+| 8 | Ratings, share tracking, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
+| 9 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
 
 ## 12. Working rules
 

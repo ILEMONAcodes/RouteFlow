@@ -171,11 +171,14 @@ def test_normalize_phone_rejects_junk(raw):
         normalize_phone(raw)
 
 
-def test_admin_role_rejected_by_schema():
+def test_admin_role_accepted_by_schema_but_service_gated():
+    # Schema accepts role=admin so seeded admins can sign in; the
+    # service only ever issues a code/session to an existing active
+    # admin (covered in test_admin_documents.py) and never creates one.
+    assert OTPRequest(phone=PHONE, role="admin").role == "admin"
+    assert OTPVerify(phone=PHONE, code="123456", role="admin").role == "admin"
     with pytest.raises(ValidationError):
-        OTPRequest(phone=PHONE, role="admin")
-    with pytest.raises(ValidationError):
-        OTPVerify(phone=PHONE, code="123456", role="admin")
+        OTPRequest(phone=PHONE, role="superadmin")
 
 
 # --- OTP lifecycle --------------------------------------------------------
@@ -436,13 +439,17 @@ def test_auth_http_flow_with_stub_db():
     try:
         client = TestClient(app, raise_server_exceptions=False)
 
-        # Admin cannot self-register.
+        # Admin cannot self-register: a non-admin phone gets the same
+        # generic 204 as a real admin request, but no SMS is sent and no
+        # usable OTP exists (no account enumeration).
         assert (
             client.post(
                 "/v1/auth/otp/request", json={"phone": PHONE, "role": "admin"}
             ).status_code
-            == 422
+            == 204
         )
+        assert sender.sent == []
+        assert db.otps == []
         # Local format accepted.
         assert (
             client.post(

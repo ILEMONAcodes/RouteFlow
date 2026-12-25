@@ -1,13 +1,15 @@
 import type { VehicleType } from "@/lib/mock/dispatch";
 
 export type AuthRole = "customer" | "courier";
+/** Admin sign-in is existing-admin only; never self-registration. */
+export type SignInRole = AuthRole | "admin";
 
 export interface AuthUser {
   id: string;
   phone: string;
   email: string | null;
   full_name: string;
-  role: AuthRole | "admin";
+  role: SignInRole;
   is_verified: boolean;
   created_at: string;
 }
@@ -34,12 +36,17 @@ export interface CourierVehicle {
 
 export interface CourierDocument {
   id: string;
+  courier_id: string;
   document_type: string;
-  status: string;
-  file_path: string;
+  status: "pending" | "approved" | "rejected" | "expired" | string;
+  /** Signed S3 URL or authenticated /v1/files path; never a raw path. */
+  file_url: string | null;
   expiry_date: string | null;
   rejection_reason: string | null;
+  reviewed_by: string | null;
   reviewed_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface CourierProfile {
@@ -56,6 +63,7 @@ export interface CourierProfile {
   is_online: boolean;
   current_lat: number | null;
   current_lng: number | null;
+  last_location_update: string | null;
   vehicles: CourierVehicle[];
   documents: CourierDocument[];
 }
@@ -197,8 +205,8 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
 }
 
 /**
- * Fetch a private file (local-storage delivery photo) with auth.
- * S3 photos arrive as presigned https URLs and do not need this.
+ * Fetch a private file (local-storage photo or rider document) with
+ * auth. S3 files arrive as presigned https URLs and do not need this.
  */
 export async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
   const attempt = async (): Promise<Response> =>
@@ -219,14 +227,14 @@ export async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
   if (!response.ok) {
     throw new AuthApiError(
       response.status === 401 ? "unauthorized" : "server",
-      "That photo could not be loaded.",
+      "That file could not be loaded.",
       response.status
     );
   }
   return response.blob();
 }
 
-export async function requestOtp(phone: string, role: AuthRole): Promise<void> {
+export async function requestOtp(phone: string, role: SignInRole): Promise<void> {
   // SMS sending can be slow; give it longer than a normal request.
   await apiRequest("/v1/auth/otp/request", {
     method: "POST",
@@ -239,7 +247,7 @@ export async function requestOtp(phone: string, role: AuthRole): Promise<void> {
 export async function verifyOtp(
   phone: string,
   code: string,
-  role: AuthRole
+  role: SignInRole
 ): Promise<TokenResponse> {
   const tokens = await apiRequest<TokenResponse>("/v1/auth/otp/verify", {
     method: "POST",
@@ -339,4 +347,26 @@ export function normalizeNigerianPhone(raw: string): string | null {
 export function formatNigerianPhone(phone: string): string {
   const match = phone.match(/^\+234(\d{3})(\d{3})(\d{4})$/);
   return match ? `0${match[1]} ${match[2]} ${match[3]}` : phone;
+}
+
+export function listCourierDocuments(): Promise<CourierDocument[]> {
+  return apiRequest<CourierDocument[]>("/v1/couriers/me/documents");
+}
+
+/** Upload/replace one rider document (multipart; server validates). */
+export function uploadCourierDocument(
+  documentType: string,
+  expiryDate: string | null,
+  file: Blob,
+  filename: string
+): Promise<CourierDocument> {
+  const form = new FormData();
+  form.append("document_type", documentType);
+  if (expiryDate) form.append("expiry_date", expiryDate);
+  form.append("file", file, filename);
+  return apiRequest<CourierDocument>("/v1/couriers/documents", {
+    method: "POST",
+    body: form,
+    timeoutMs: 60000,
+  });
 }
