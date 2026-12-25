@@ -116,6 +116,9 @@ class Delivery(Base):
     price_final_kobo: Mapped[int | None] = mapped_column(nullable=True)
     commission_kobo: Mapped[int | None] = mapped_column(nullable=True)
     service_fee_kobo: Mapped[int] = mapped_column(nullable=False)
+    # Goods cash the rider collects from the receiver for the sender/shop
+    # on cash-on-delivery jobs. Separate from the delivery fee total.
+    cod_amount_kobo: Mapped[int] = mapped_column(default=0, nullable=False)
     pickup_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     receiver_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     pickup_code_verified_at: Mapped[__import__("datetime").datetime | None] = mapped_column(
@@ -168,7 +171,7 @@ class Delivery(Base):
         back_populates="delivery", order_by="DeliveryEvent.created_at"
     )
     rating: Mapped["Rating | None"] = relationship(back_populates="delivery", uselist=False)
-    payment: Mapped["Payment | None"] = relationship(back_populates="delivery", uselist=False)
+    payments: Mapped[list["Payment"]] = relationship(back_populates="delivery")
 
     __table_args__ = (
         Index("ix_deliveries_customer_status", "customer_id", "status"),

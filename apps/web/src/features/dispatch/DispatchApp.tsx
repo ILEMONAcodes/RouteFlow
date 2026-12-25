@@ -74,6 +74,18 @@ import {
 } from "@/lib/api/deliveries";
 import { useDeliveryLive, useRiderLocationSender } from "@/lib/api/live";
 import {
+  getCourierEarnings,
+  getWallet,
+  initializeDeliveryPayment,
+  initializeRemittance,
+  listMyPayouts,
+  paymentStatusLabel,
+  requestPayout,
+  type CourierEarnings,
+  type Payout,
+  type Wallet as WalletData,
+} from "@/lib/api/payments";
+import {
   ITEM_TYPES,
   LANDMARKS,
   PROHIBITED_NOTE,
@@ -109,7 +121,7 @@ const ONBOARDING = [
   },
   {
     title: "Know the price before you book",
-    body: "No hidden charges. You or the receiver can pay by card, transfer, or cash on delivery.",
+    body: "No hidden charges. Pay by card, transfer, or cash — or let the receiver pay cash when it arrives.",
   },
   {
     title: "Proof it arrived safely",
@@ -403,6 +415,12 @@ export default function DispatchApp() {
   const [quantity, setQuantity] = useState(1);
   const [whoPays, setWhoPays] = useState<WhoPays>("me");
   const [payment, setPayment] = useState<PaymentType>("card");
+  // Goods cash the rider collects for the sender/shop (COD only), typed
+  // in naira. Kept separate from the delivery fee everywhere.
+  const [codAmount, setCodAmount] = useState("");
+  const [paymentEmail, setPaymentEmail] = useState("");
+  const [paying, setPaying] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
   const [receiver, setReceiver] = useState("");
   const [receiverPhone, setReceiverPhone] = useState("");
   const [gate, setGate] = useState("");
@@ -694,8 +712,44 @@ export default function DispatchApp() {
     if (receiver.trim().length < 2) next.receiver = "Add the name of the person receiving it.";
     if (receiverPhone.replace(/\D/g, "").length < 10)
       next.phone = "Add a valid phone number, for example 0803 555 0142.";
+    if (payment === "cod" && codAmount.trim()) {
+      const goods = Number(codAmount.replace(/[,\s]/g, ""));
+      if (!Number.isFinite(goods) || goods < 0 || goods > 2_000_000)
+        next.cod = "Cash to collect must be between ₦0 and ₦2,000,000.";
+    }
     setErrors(next);
     if (Object.keys(next).length === 0) setStage("summary");
+  };
+
+  const codAmountKobo = () => {
+    if (payment !== "cod" || !codAmount.trim()) return 0;
+    const goods = Number(codAmount.replace(/[,\s]/g, ""));
+    return Number.isFinite(goods) && goods > 0 ? Math.round(goods * 100) : 0;
+  };
+
+  // Send the customer to Paystack checkout for an existing unpaid
+  // card/transfer delivery. On failure the delivery stays unpaid and
+  // the finding screen shows Pay now / Cancel — never a fake payment.
+  const payForDelivery = async (delivery: Delivery): Promise<boolean> => {
+    setPaying(true);
+    setPaymentError("");
+    try {
+      const email = paymentEmail.trim() || user?.email || undefined;
+      const checkout = await initializeDeliveryPayment({
+        deliveryId: delivery.id,
+        email,
+      });
+      window.location.href = checkout.authorization_url;
+      return true;
+    } catch (error) {
+      setPaymentError(
+        error instanceof Error
+          ? error.message
+          : "We could not start payment. Try again, or cancel and book with cash on delivery."
+      );
+      setPaying(false);
+      return false;
+    }
   };
 
   const requestRider = async () => {
@@ -708,7 +762,11 @@ export default function DispatchApp() {
       setToast("You are signed in as a rider. Sign out first to book as a customer.");
       return;
     }
-    if (creating) return;
+    if (creating || paying) return;
+    if (payment !== "cod" && !user.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(paymentEmail.trim())) {
+      setCreateError("Add your email for the Paystack receipt, then tap Pay again.");
+      return;
+    }
 
     const pickupArea = resolveArea(pickup);
     const dropoffArea = resolveArea(dropoff);
@@ -760,15 +818,24 @@ export default function DispatchApp() {
           ...(gate.trim() ? { gate_instruction: gate.trim() } : {}),
           who_pays: whoPays === "me" ? "sender" : "receiver",
           payment_method: payment === "cod" ? "cash_on_delivery" : payment,
+          cod_amount_kobo: codAmountKobo(),
         },
         idempotencyKeyRef.current
       );
       setActiveDelivery(delivery);
       setRating(0);
       setPollError("");
+      setPaymentError("");
       setRiderLocation(null);
       setStage(stageForDelivery(delivery));
-      if (photoFile) void uploadParcelPhoto(delivery.id, photoFile);
+      if (delivery.payment_method === "card" || delivery.payment_method === "transfer") {
+        // Upload the parcel photo before leaving for Paystack; a photo
+        // failure never blocks payment or the booking.
+        if (photoFile) await uploadParcelPhoto(delivery.id, photoFile);
+        await payForDelivery(delivery);
+      } else if (photoFile) {
+        void uploadParcelPhoto(delivery.id, photoFile);
+      }
     } catch (error) {
       // Already-active means an earlier attempt did land; resume it
       // instead of showing a dead end.
@@ -797,7 +864,13 @@ export default function DispatchApp() {
       setActiveDelivery(updated);
       idempotencyKeyRef.current = null;
       setStage(stageForDelivery(updated));
-      setToast("Delivery cancelled. You have not been charged in the app.");
+      setToast(
+        updated.payment_status === "refund_pending"
+          ? "Delivery cancelled. Your refund is being processed."
+          : updated.payment_status === "refunded"
+            ? "Delivery cancelled and refunded."
+            : "Delivery cancelled. You have not been charged in the app."
+      );
     } catch (error) {
       setToast(
         error instanceof Error
@@ -831,8 +904,8 @@ export default function DispatchApp() {
         <p className="mt-4 text-base leading-relaxed text-muted-light">
           Book a rider in a few taps, see the price first, and follow your parcel
           from pickup to the receiver code. Sign-in, prices, and deliveries
-          connect to the API when it is running; the desktop dashboard and
-          earnings figures are still examples.
+          connect to the API when it is running; only the desktop
+          dashboard is still example data.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
           <button
@@ -1185,28 +1258,14 @@ export default function DispatchApp() {
               {tab === "wallet" && (
                 <div className="animate-fade-up">
                   <h1 className="text-xl font-bold">Wallet</h1>
-                  <p className="mt-1 text-sm text-muted-light">Delivery fees and cash collected for you.</p>
-                  <div className="mt-5 rounded-3xl bg-teal p-6 text-white">
-                    <p className="text-sm text-teal-mint">Cash on delivery to remit to you</p>
-                    <p className="tnum mt-2 text-[34px] font-bold leading-none">{formatKobo(3650000)}</p>
-                    <p className="mt-3 text-sm text-white/85">From 3 deliveries. Paid to your bank every Friday.</p>
-                  </div>
-                  <ul className="mt-5 divide-y divide-teal-input">
-                    {[
-                      ["RF-1041 · Cash collected", "+₦15,000", "Today"],
-                      ["RF-1047 · Delivery fee", "₦2,100", "Today"],
-                      ["RF-1031 · Delivery fee", "₦2,800", "Yesterday"],
-                    ].map(([label, amount, when]) => (
-                      <li key={label} className="flex items-center justify-between py-4">
-                        <span>
-                          <span className="block text-sm font-bold">{label}</span>
-                          <span className="text-xs text-muted-light">{when}</span>
-                        </span>
-                        <span className="tnum text-sm font-bold">{amount}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="helper">Example wallet figures for the prototype. Real balances come from the payments ledger.</p>
+                  <p className="mb-5 mt-1 text-sm text-muted-light">
+                    Your payments and any money RouteFlow owes you.
+                  </p>
+                  <WalletPanel
+                    user={user}
+                    variant="customer"
+                    onSignIn={() => openAuth("customer", "home")}
+                  />
                 </div>
               )}
 
@@ -1489,7 +1548,12 @@ export default function DispatchApp() {
                             key={value}
                             type="button"
                             aria-pressed={whoPays === value}
-                            onClick={() => setWhoPays(value)}
+                            onClick={() => {
+                              setWhoPays(value);
+                              // Receiver-pays is cash only in v1: the
+                              // receiver has no account or payment link.
+                              if (value === "receiver") setPayment("cod");
+                            }}
                             className={`min-h-[84px] rounded-3xl p-4 text-left transition active:scale-[0.98] ${
                               whoPays === value ? "bg-teal-mint ring-2 ring-teal" : "bg-teal-input hover:bg-teal-soft"
                             }`}
@@ -1503,14 +1567,23 @@ export default function DispatchApp() {
 
                     <fieldset className="mt-6">
                       <legend className="label">How will {whoPays === "me" ? "you" : "they"} pay?</legend>
+                      {whoPays === "receiver" && (
+                        <p className="helper mb-2.5">
+                          The receiver pays the rider in cash when the parcel
+                          arrives. Card payment by the receiver is not
+                          available yet.
+                        </p>
+                      )}
                       <div className="space-y-2.5">
                         {(
                           [
                             ["card", "Card", "Pay securely with Paystack", CreditCard],
-                            ["transfer", "Bank transfer", "We send account details", Bank],
+                            ["transfer", "Bank transfer", "Pay by transfer on Paystack", Bank],
                             ["cod", "Cash on delivery", "Pay the rider in cash", Money],
                           ] as [PaymentType, string, string, typeof CreditCard][]
-                        ).map(([value, label, note, Icon]) => (
+                        )
+                          .filter(([value]) => whoPays === "me" || value === "cod")
+                          .map(([value, label, note, Icon]) => (
                           <button
                             key={value}
                             type="button"
@@ -1527,8 +1600,32 @@ export default function DispatchApp() {
                             </span>
                             {payment === value && <Check size={22} weight="bold" className="text-teal" aria-hidden />}
                           </button>
-                        ))}
+                          ))}
                       </div>
+                      {payment === "cod" && (
+                        <div className="mt-4">
+                          <label className="label" htmlFor="cod-amount">
+                            Cash to collect for the shop{" "}
+                            <span className="font-normal text-muted-light">(optional)</span>
+                          </label>
+                          <input
+                            id="cod-amount"
+                            value={codAmount}
+                            onChange={(e) => setCodAmount(e.target.value)}
+                            placeholder="Example: 15000"
+                            inputMode="numeric"
+                            className="input-field tnum"
+                            aria-invalid={Boolean(errors.cod)}
+                          />
+                          <p className="helper">
+                            If the receiver must also pay for the goods, put
+                            that amount here in naira. The rider collects it
+                            in cash and RouteFlow settles it back to you.
+                            This is separate from the delivery fee.
+                          </p>
+                          {errors.cod && <p role="alert" className="field-error">{errors.cod}</p>}
+                        </div>
+                      )}
                     </fieldset>
 
                     <label className="label mt-6" htmlFor="receiver">Who will receive it?</label>
@@ -1683,6 +1780,47 @@ export default function DispatchApp() {
                         <dt>Total</dt><dd><Price kobo={quote.totalKobo} /></dd>
                       </div>
                     </dl>
+                    {payment === "cod" && codAmountKobo() > 0 && (
+                      <div className="mt-4 rounded-3xl bg-cream p-4 text-sm text-cream-text">
+                        <div className="flex justify-between font-bold">
+                          <span>Cash to collect for the shop</span>
+                          <span className="tnum">{formatKobo(codAmountKobo())}</span>
+                        </div>
+                        <p className="mt-1.5 leading-relaxed">
+                          {whoPays === "receiver"
+                            ? `The receiver gives the rider ${formatKobo(quote.totalKobo + codAmountKobo())} in cash: ${formatKobo(quote.totalKobo)} delivery fee + ${formatKobo(codAmountKobo())} for the goods. The goods cash is not part of the delivery price.`
+                            : `You give the rider the ${formatKobo(quote.totalKobo)} delivery fee in cash at pickup. The receiver gives ${formatKobo(codAmountKobo())} for the goods at the door. The goods cash is not part of the delivery price.`}
+                        </p>
+                      </div>
+                    )}
+                    {payment === "cod" && codAmountKobo() === 0 && (
+                      <p className="helper mt-3">
+                        {whoPays === "receiver"
+                          ? `The receiver gives the rider ${formatKobo(quote.totalKobo)} in cash when the parcel arrives.`
+                          : `Give the rider ${formatKobo(quote.totalKobo)} in cash at pickup.`}
+                      </p>
+                    )}
+                    {payment !== "cod" && (
+                      <div className="mt-5">
+                        <label className="label" htmlFor="payment-email">
+                          Email for your Paystack receipt
+                        </label>
+                        <input
+                          id="payment-email"
+                          type="email"
+                          value={paymentEmail}
+                          onChange={(e) => setPaymentEmail(e.target.value)}
+                          placeholder={user?.email ?? "you@example.com"}
+                          autoComplete="email"
+                          className="input-field"
+                        />
+                        <p className="helper">
+                          {user?.email
+                            ? `We will use ${user.email} unless you type a different email. Payment happens on Paystack's secure page — RouteFlow never sees your card.`
+                            : "Paystack needs an email for the receipt. Payment happens on Paystack's secure page — RouteFlow never sees your card."}
+                        </p>
+                      </div>
+                    )}
                     <p className="mt-3 flex items-center gap-2 rounded-2xl bg-teal-mint px-4 py-3 text-sm font-semibold text-teal-deep">
                       <ShieldCheck size={20} weight="bold" className="shrink-0" aria-hidden />
                       {liveQuote.isOutsideFct
@@ -1702,16 +1840,22 @@ export default function DispatchApp() {
                       type="button"
                       className="btn-primary mt-6"
                       onClick={requestRider}
-                      disabled={liveQuote.isOutsideFct || creating}
+                      disabled={liveQuote.isOutsideFct || creating || paying}
                     >
                       {liveQuote.isOutsideFct ? (
                         "We only operate within Abuja (FCT)."
-                      ) : creating ? (
-                        "Requesting your rider…"
+                      ) : creating || paying ? (
+                        payment === "cod" ? "Requesting your rider…" : "Opening secure payment…"
                       ) : (
                         <>
-                          {createError ? "Try again" : scheduled ? "Book scheduled delivery" : "Request rider"} ·{" "}
-                          <Price kobo={quote.totalKobo} />
+                          {payment !== "cod"
+                            ? "Pay with Paystack"
+                            : createError
+                              ? "Try again"
+                              : scheduled
+                                ? "Book scheduled delivery"
+                                : "Request rider"}{" "}
+                          · <Price kobo={quote.totalKobo} />
                         </>
                       )}
                     </button>
@@ -1820,7 +1964,97 @@ export default function DispatchApp() {
                   </p>
                 )}
 
-              {stage === "finding" && (
+              {stage === "finding" &&
+                activeDelivery &&
+                activeDelivery.payment_method !== "cash_on_delivery" &&
+                ["unpaid", "failed", "processing"].includes(
+                  activeDelivery.payment_status
+                ) && (
+                  <div className="animate-fade-up">
+                    <span className="flex h-16 w-16 items-center justify-center rounded-full bg-cream text-cream-text">
+                      <CreditCard size={32} weight="bold" aria-hidden />
+                    </span>
+                    <h1 className="mt-4 text-xl font-bold">
+                      {activeDelivery.payment_status === "processing"
+                        ? "Payment is processing"
+                        : "Payment not completed"}
+                    </h1>
+                    <p className="mt-2 text-sm leading-relaxed text-muted-light">
+                      {activeDelivery.payment_status === "processing"
+                        ? "Paystack has not confirmed your payment yet. Bank transfers can take a few minutes. This screen updates when it lands — do not pay twice unless it shows as failed."
+                        : "No rider has been sent yet because payment did not complete. Pay now to start finding your rider, or cancel and book again with cash on delivery."}
+                    </p>
+                    <div className="mt-5 rounded-3xl bg-teal-soft p-5">
+                      <div className="flex justify-between text-sm">
+                        <span className="text-muted-light">Delivery fee</span>
+                        <span className="tnum font-bold">
+                          {formatKobo(activeDelivery.total_kobo)}
+                        </span>
+                      </div>
+                      <div className="mt-2 flex justify-between text-sm">
+                        <span className="text-muted-light">Status</span>
+                        <span className="font-bold">
+                          {paymentStatusLabel(activeDelivery.payment_status)}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-sm text-muted-light">
+                        {activeDelivery.pickup_address} to{" "}
+                        {activeDelivery.dropoff_address}
+                      </p>
+                    </div>
+                    {!user?.email && (
+                      <div className="mt-4">
+                        <label className="label" htmlFor="retry-payment-email">
+                          Email for your Paystack receipt
+                        </label>
+                        <input
+                          id="retry-payment-email"
+                          type="email"
+                          value={paymentEmail}
+                          onChange={(e) => setPaymentEmail(e.target.value)}
+                          placeholder="you@example.com"
+                          autoComplete="email"
+                          className="input-field"
+                        />
+                      </div>
+                    )}
+                    {paymentError && (
+                      <p role="alert" className="mt-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
+                        <WarningCircle size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+                        {paymentError}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-primary mt-6"
+                      onClick={() => void payForDelivery(activeDelivery)}
+                      disabled={paying}
+                    >
+                      {paying
+                        ? "Opening secure payment…"
+                        : `Pay now · ${formatKobo(activeDelivery.total_kobo)}`}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary mt-3"
+                      onClick={cancelActiveDelivery}
+                      disabled={cancelling}
+                    >
+                      {cancelling
+                        ? "Cancelling…"
+                        : "Cancel and book with cash instead"}
+                    </button>
+                  </div>
+                )}
+
+              {stage === "finding" &&
+                !(
+                  activeDelivery &&
+                  activeDelivery.payment_method !== "cash_on_delivery" &&
+                  ["unpaid", "failed", "processing"].includes(
+                    activeDelivery.payment_status
+                  )
+                ) && (
                 <div className="text-center">
                   <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-teal-mint text-teal">
                     <NavigationArrow size={32} weight="fill" className="animate-pulse" aria-hidden />
@@ -2024,9 +2258,15 @@ export default function DispatchApp() {
                   </h1>
                   <p className="mx-auto mt-2 max-w-[320px] text-sm leading-relaxed text-muted-light">
                     {activeDelivery.status === "expired"
-                      ? "No rider accepted before the request expired. You have not been charged in the app. Please book again and we will keep looking."
+                      ? activeDelivery.payment_status === "paid"
+                        ? "No rider accepted before the request expired. Cancel this booking to start your refund, then book again."
+                        : "No rider accepted before the request expired. You have not been charged in the app. Please book again and we will keep looking."
                       : activeDelivery.status === "cancelled"
-                        ? "This booking is closed and you have not been charged in the app."
+                        ? activeDelivery.payment_status === "refund_pending"
+                          ? "This booking is closed. Your refund is being processed and will return to your bank."
+                          : activeDelivery.payment_status === "refunded"
+                            ? "This booking is closed and your payment has been refunded."
+                            : "This booking is closed and you have not been charged in the app."
                         : activeDelivery.failure_reason ||
                           "The rider reported a problem with this delivery. Please book again or contact support."}
                   </p>
@@ -2125,18 +2365,42 @@ export default function DispatchApp() {
                               : "Transfer"}
                         </dd>
                       </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted-light">Payment status</dt>
+                        <dd className="font-semibold">
+                          {paymentStatusLabel(activeDelivery.payment_status)}
+                        </dd>
+                      </div>
+                      {activeDelivery.cod_amount_kobo > 0 && (
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-muted-light">Cash collected for the shop</dt>
+                          <dd className="tnum font-semibold">
+                            {formatKobo(activeDelivery.cod_amount_kobo)}
+                          </dd>
+                        </div>
+                      )}
                       <div className="flex justify-between border-t border-teal-mint pt-2.5 font-bold">
-                        <dt>Total</dt>
+                        <dt>Delivery fee total</dt>
                         <dd className="tnum">{formatKobo(activeDelivery.total_kobo)}</dd>
                       </div>
                     </dl>
-                    {(activeDelivery.payment_method === "card" ||
-                      activeDelivery.payment_method === "transfer") && (
+                    {activeDelivery.payment_method === "cash_on_delivery" && (
                       <p className="helper mt-3">
-                        Card and transfer payment collection is not wired yet, so no
-                        money was taken in the app for this delivery.
+                        The rider collected{" "}
+                        {formatKobo(activeDelivery.cash_to_collect_kobo)} in cash
+                        {activeDelivery.cod_amount_kobo > 0
+                          ? ` (${formatKobo(activeDelivery.total_kobo)} delivery fee + ${formatKobo(activeDelivery.cod_amount_kobo)} for the goods). RouteFlow settles the goods cash back through the rider's wallet.`
+                          : " for the delivery fee."}
                       </p>
                     )}
+                    {(activeDelivery.payment_method === "card" ||
+                      activeDelivery.payment_method === "transfer") &&
+                      activeDelivery.payment_status === "paid" && (
+                        <p className="helper mt-3">
+                          Paid securely with Paystack. Keep your Paystack
+                          receipt email for your records.
+                        </p>
+                      )}
                   </div>
 
                   <fieldset className="mt-6">
@@ -2614,7 +2878,13 @@ function RiderMode({
       if (updated.status === "delivered") {
         setRealActive(null);
         showToast(
-          "Delivery complete. The receiver code matched. Earnings will show here when payments are wired."
+          updated.courier_earning_kobo !== null
+            ? `Delivery complete. You earned ${formatKobo(updated.courier_earning_kobo)} after commission — check Earnings for your wallet${
+                updated.payment_method === "cash_on_delivery"
+                  ? " and any cash you now owe"
+                  : ""
+              }.`
+            : "Delivery complete. The receiver code matched. Check Earnings for your wallet."
         );
         setTab("requests");
       } else if (updated.status === "requested") {
@@ -2638,8 +2908,6 @@ function RiderMode({
   const [step, setStep] = useState(0);
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState("");
-  const [earnedToday, setEarnedToday] = useState(2310000);
-  const [doneCount, setDoneCount] = useState(11);
 
   const steps = [
     { title: "Go to pickup", body: active ? `${active.pickup}. Call the sender when you arrive.` : "", action: "I have arrived" },
@@ -2657,8 +2925,6 @@ function RiderMode({
     setCode("");
     setCodeError("");
     if (step === steps.length - 1 && active) {
-      setEarnedToday((v) => v + active.payKobo);
-      setDoneCount((v) => v + 1);
       showToast(`Delivery ${active.id} complete. You earned ${formatKobo(active.payKobo)}.`);
       setActive(null);
       setStep(0);
@@ -2835,9 +3101,16 @@ function RiderMode({
                                     ? "Card"
                                     : "Transfer"}
                               </span>
-                              {req.payment_method === "cash_on_delivery" && req.who_pays === "receiver" && (
+                              {req.payment_method === "cash_on_delivery" && (
                                 <span className="rounded-full bg-cream px-2.5 py-1 text-xs font-bold text-cream-text">
-                                  Collect {formatKobo(req.total_kobo)} cash
+                                  {req.who_pays === "receiver"
+                                    ? `Collect ${formatKobo(req.cash_to_collect_kobo)} cash at the door${req.cod_amount_kobo > 0 ? ` (fee ${formatKobo(req.total_kobo)} + shop cash ${formatKobo(req.cod_amount_kobo)})` : ""}`
+                                    : `Collect ${formatKobo(req.total_kobo)} fee at pickup${req.cod_amount_kobo > 0 ? ` + ${formatKobo(req.cod_amount_kobo)} shop cash at the door` : ""}`}
+                                </span>
+                              )}
+                              {req.payment_method !== "cash_on_delivery" && (
+                                <span className="rounded-full bg-teal-mint px-2.5 py-1 text-xs font-bold text-teal-deep">
+                                  Paid in app — no cash to collect
                                 </span>
                               )}
                             </p>
@@ -3096,13 +3369,57 @@ function RiderMode({
                         : "Transfer"}
                   </dd>
                 </div>
-                {realActive.payment_method === "cash_on_delivery" &&
-                  realActive.who_pays === "receiver" && (
+                {realActive.payment_method === "cash_on_delivery" && (
+                  <>
                     <div className="flex justify-between gap-3">
-                      <dt className="text-muted-light">Collect cash</dt>
-                      <dd className="tnum font-bold">{formatKobo(realActive.total_kobo)}</dd>
+                      <dt className="text-muted-light">
+                        {realActive.who_pays === "receiver"
+                          ? "Collect cash at the door"
+                          : "Collect fee cash at pickup"}
+                      </dt>
+                      <dd className="tnum font-bold">
+                        {formatKobo(
+                          realActive.who_pays === "receiver"
+                            ? realActive.cash_to_collect_kobo
+                            : realActive.total_kobo
+                        )}
+                      </dd>
                     </div>
-                  )}
+                    {realActive.cod_amount_kobo > 0 && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted-light">Of which shop cash (goods)</dt>
+                        <dd className="tnum font-semibold">
+                          {formatKobo(realActive.cod_amount_kobo)}
+                        </dd>
+                      </div>
+                    )}
+                    {realActive.who_pays === "sender" &&
+                      realActive.cod_amount_kobo > 0 && (
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-muted-light">Collect shop cash at the door</dt>
+                          <dd className="tnum font-bold">
+                            {formatKobo(realActive.cod_amount_kobo)}
+                          </dd>
+                        </div>
+                      )}
+                  </>
+                )}
+                {realActive.payment_method !== "cash_on_delivery" && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-light">Payment</dt>
+                    <dd className="font-semibold text-teal-deep">
+                      Paid in app — do not collect cash
+                    </dd>
+                  </div>
+                )}
+                {realActive.courier_earning_kobo !== null && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-light">You earn (after commission)</dt>
+                    <dd className="tnum font-bold text-teal">
+                      {formatKobo(realActive.courier_earning_kobo)}
+                    </dd>
+                  </div>
+                )}
               </dl>
 
               {realActive.status === "assigned" && riderPhotoCapture("pickup")}
@@ -3187,6 +3504,19 @@ function RiderMode({
                   {actionBusy ? "Saving…" : "I am on my way"}
                 </button>
               )}
+              {realActive.status === "in_transit" &&
+                realActive.payment_method === "cash_on_delivery" && (
+                  <p className="mt-5 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text" role="status">
+                    Collect the cash first:{" "}
+                    {realActive.who_pays === "receiver"
+                      ? `${formatKobo(realActive.cash_to_collect_kobo)} from the receiver`
+                      : realActive.cod_amount_kobo > 0
+                        ? `${formatKobo(realActive.cod_amount_kobo)} shop cash from the receiver (fee was at pickup)`
+                        : "the fee was collected at pickup"}
+                    . Then ask for the receiver code before handing over the
+                    parcel.
+                  </p>
+                )}
               {realActive.status === "in_transit" && (
                 <button
                   type="button"
@@ -3276,24 +3606,16 @@ function RiderMode({
 
         {tab === "earnings" && (
           <div className="mt-5 animate-fade-up">
-            <div className="rounded-3xl bg-teal p-6 text-white">
-              <p className="text-sm text-teal-mint">Earned today</p>
-              <p className="tnum mt-2 text-[34px] font-bold leading-none">{formatKobo(earnedToday)}</p>
-              <p className="mt-3 text-sm text-white/85">{doneCount} deliveries completed. Paid to your bank every Friday.</p>
-            </div>
-            <ul className="mt-5 divide-y divide-teal-input">
-              {[
-                ["RF-1047 · Wuse to Maitama", "₦1,850"],
-                ["RF-1041 · Banex to Jabi", "₦2,100"],
-                ["RF-1038 · Maitama to Area 1", "₦2,250"],
-              ].map(([label, amount]) => (
-                <li key={label} className="flex items-center justify-between py-4">
-                  <span className="text-sm font-semibold">{label}</span>
-                  <span className="tnum text-sm font-bold text-teal">{amount}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="helper">Example earnings for the prototype. Cash collected for shops is shown separately in the full app.</p>
+            <h1 className="text-xl font-bold">Earnings and wallet</h1>
+            <p className="mb-5 mt-1 text-sm text-muted-light">
+              Real earnings after commission, cash you owe, remittances, and
+              payouts.
+            </p>
+            <WalletPanel
+              user={isRider ? user : null}
+              variant="rider"
+              onSignIn={onSignIn}
+            />
           </div>
         )}
 
@@ -3427,5 +3749,439 @@ function RiderMode({
         ))}
       </nav>
     </>
+  );
+}
+
+/**
+ * Real wallet from the server ledger. Positive balance = RouteFlow owes
+ * the rider (withdrawable); negative = rider owes COD cash/commission
+ * and must remit. Customers see their payment history. Guests never see
+ * example money here.
+ */
+function WalletPanel({
+  user,
+  variant,
+  onSignIn,
+}: {
+  user: AuthUser | null;
+  variant: "customer" | "rider";
+  onSignIn: () => void;
+}) {
+  const [wallet, setWallet] = useState<WalletData | null>(null);
+  const [earnings, setEarnings] = useState<CourierEarnings | null>(null);
+  const [payouts, setPayouts] = useState<Payout[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [remitEmail, setRemitEmail] = useState("");
+  const [payoutAmount, setPayoutAmount] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
+  const [accountName, setAccountName] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    (async () => {
+      try {
+        const [walletData, earningsData, payoutData] = await Promise.all([
+          getWallet(),
+          variant === "rider" ? getCourierEarnings() : Promise.resolve(null),
+          variant === "rider" ? listMyPayouts() : Promise.resolve([]),
+        ]);
+        if (cancelled) return;
+        setWallet(walletData);
+        setEarnings(earningsData);
+        setPayouts(payoutData);
+        if (walletData.withdrawable_kobo > 0) {
+          setPayoutAmount(String(Math.floor(walletData.withdrawable_kobo / 100)));
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "We could not load your wallet. Check your network and try again."
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, variant, reloadKey]);
+
+  if (!user) {
+    return (
+      <div className="rounded-3xl bg-teal-soft p-5">
+        <p className="font-bold">Sign in to see your wallet</p>
+        <p className="mt-1 text-sm leading-relaxed text-muted-light">
+          {variant === "rider"
+            ? "Your earnings, cash you owe, remittances, and payouts show here after you sign in as a rider."
+            : "Your card and transfer payments show here after you sign in. Cash on delivery is paid to the rider directly."}
+        </p>
+        <button type="button" className="btn-primary mt-4" onClick={onSignIn}>
+          Sign in with phone number
+        </button>
+      </div>
+    );
+  }
+
+  const remit = async () => {
+    if (!wallet || busy) return;
+    setBusy(true);
+    setActionError("");
+    try {
+      const checkout = await initializeRemittance({
+        email: remitEmail.trim() || user.email || undefined,
+      });
+      window.location.href = checkout.authorization_url;
+    } catch (remitError) {
+      setActionError(
+        remitError instanceof Error
+          ? remitError.message
+          : "We could not start remittance. Try again, or pay cash at the office."
+      );
+      setBusy(false);
+    }
+  };
+
+  const submitPayout = async () => {
+    if (!wallet || busy) return;
+    const amountNaira = Number(payoutAmount.replace(/[,\s]/g, ""));
+    if (!Number.isFinite(amountNaira) || amountNaira <= 0) {
+      setActionError("Enter the amount you want to withdraw, in naira.");
+      return;
+    }
+    if (Math.round(amountNaira * 100) > wallet.withdrawable_kobo) {
+      setActionError(
+        `You can withdraw up to ${formatKobo(wallet.withdrawable_kobo)} right now.`
+      );
+      return;
+    }
+    if (!bankName.trim() || !accountName.trim()) {
+      setActionError("Add your bank name and the account name.");
+      return;
+    }
+    if (!/^\d{10}$/.test(accountNumber.trim())) {
+      setActionError("Account number must be exactly 10 digits.");
+      return;
+    }
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      await requestPayout({
+        amountKobo: Math.round(amountNaira * 100),
+        bankName: bankName.trim(),
+        accountNumber: accountNumber.trim(),
+        accountName: accountName.trim(),
+      });
+      setNotice(
+        "Payout requested. The amount is held from your balance while the team sends it to your bank."
+      );
+      setReloadKey((key) => key + 1);
+    } catch (payoutError) {
+      setActionError(
+        payoutError instanceof Error
+          ? payoutError.message
+          : "We could not request that payout. Try again in a moment."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading && !wallet) {
+    return <p className="helper" aria-live="polite">Loading your wallet…</p>;
+  }
+  if (error && !wallet) {
+    return (
+      <div className="rounded-3xl bg-cream p-5 text-cream-text">
+        <p className="font-bold">Wallet did not load</p>
+        <p className="mt-1 text-sm" role="alert">{error}</p>
+        <button
+          type="button"
+          className="btn-secondary mt-4"
+          onClick={() => setReloadKey((key) => key + 1)}
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (!wallet) return null;
+
+  const owed = wallet.owed_kobo;
+  const withdrawable = wallet.withdrawable_kobo;
+
+  return (
+    <div>
+      <div
+        className={`rounded-3xl p-6 ${owed > 0 ? "bg-cream text-cream-text" : "bg-teal text-white"}`}
+      >
+        <p className={`text-sm ${owed > 0 ? "" : "text-teal-mint"}`}>
+          {variant === "customer"
+            ? "Wallet balance"
+            : owed > 0
+              ? "You owe RouteFlow"
+              : "Available to withdraw"}
+        </p>
+        <p className="tnum mt-2 text-[34px] font-bold leading-none">
+          {formatKobo(variant === "customer" ? wallet.balance_kobo : owed > 0 ? owed : withdrawable)}
+        </p>
+        <p className={`mt-3 text-sm leading-relaxed ${owed > 0 ? "" : "text-white/85"}`}>
+          {variant === "customer"
+            ? "Card and transfer payments are listed below. Cash on delivery goes to the rider, and goods cash collected for you is settled by RouteFlow."
+            : owed > 0
+              ? "This is commission and shop cash from cash-on-delivery jobs. Remit it online, or pay cash at the office and ask the team to record it."
+              : "This is delivery earnings after commission. Request a payout to your bank below."}
+        </p>
+        {variant === "rider" && !wallet.can_work && (
+          <p className="mt-3 rounded-2xl bg-white/70 px-4 py-3 text-sm font-bold" role="alert">
+            You cannot go online or accept new jobs until you remit enough to
+            get back under the {formatKobo(wallet.debt_limit_kobo)} limit.
+          </p>
+        )}
+      </div>
+
+      {variant === "rider" && earnings && (
+        <div className="mt-4 grid grid-cols-3 gap-2.5 text-center">
+          {[
+            ["Today", earnings.today_kobo],
+            ["This week", earnings.this_week_kobo],
+            ["This month", earnings.this_month_kobo],
+          ].map(([label, amount]) => (
+            <div key={label as string} className="rounded-3xl bg-teal-input p-4">
+              <p className="text-xs font-semibold text-muted-light">{label}</p>
+              <p className="tnum mt-1 text-base font-bold">{formatKobo(amount as number)}</p>
+              <p className="text-[11px] text-muted-light">earnings</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {variant === "rider" && earnings && earnings.pending_payout_kobo > 0 && (
+        <p className="helper mt-3">
+          {formatKobo(earnings.pending_payout_kobo)} payout is pending with
+          the team and already held from your balance.
+        </p>
+      )}
+
+      {notice && (
+        <p className="mt-4 rounded-2xl bg-teal-mint px-4 py-3 text-sm font-semibold text-teal-deep" role="status">
+          {notice}
+        </p>
+      )}
+      {actionError && (
+        <p className="mt-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text" role="alert">
+          <WarningCircle size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+          {actionError}
+        </p>
+      )}
+
+      {variant === "rider" && owed > 0 && (
+        <div className="mt-5 rounded-3xl border-2 border-cream p-5">
+          <h2 className="text-base font-bold">Remit {formatKobo(owed)}</h2>
+          <p className="mt-1 text-sm leading-relaxed text-muted-light">
+            Pay by card or transfer on Paystack&apos;s secure page. Your
+            balance updates as soon as Paystack confirms.
+          </p>
+          {!user.email && (
+            <div className="mt-4">
+              <label className="label" htmlFor="remit-email">Email for the Paystack receipt</label>
+              <input
+                id="remit-email"
+                type="email"
+                value={remitEmail}
+                onChange={(e) => setRemitEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="email"
+                className="input-field"
+              />
+            </div>
+          )}
+          <button type="button" className="btn-primary mt-4" onClick={() => void remit()} disabled={busy}>
+            {busy ? "Opening secure payment…" : `Remit now · ${formatKobo(owed)}`}
+          </button>
+        </div>
+      )}
+
+      {variant === "rider" && withdrawable > 0 && (
+        <div className="mt-5 rounded-3xl border-2 border-teal-input p-5">
+          <h2 className="text-base font-bold">Request payout</h2>
+          <p className="mt-1 text-sm leading-relaxed text-muted-light">
+            The team sends payouts by bank transfer after checking the
+            request. The amount is held from your balance straight away.
+          </p>
+          <label className="label mt-4" htmlFor="payout-amount">Amount in naira</label>
+          <input
+            id="payout-amount"
+            value={payoutAmount}
+            onChange={(e) => setPayoutAmount(e.target.value)}
+            inputMode="numeric"
+            className="input-field tnum"
+          />
+          <label className="label mt-4" htmlFor="payout-bank">Bank name</label>
+          <input
+            id="payout-bank"
+            value={bankName}
+            onChange={(e) => setBankName(e.target.value)}
+            placeholder="Example: GTBank"
+            className="input-field"
+          />
+          <label className="label mt-4" htmlFor="payout-account-number">Account number</label>
+          <input
+            id="payout-account-number"
+            value={accountNumber}
+            onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
+            placeholder="10 digits"
+            inputMode="numeric"
+            className="input-field tnum"
+          />
+          <label className="label mt-4" htmlFor="payout-account-name">Account name</label>
+          <input
+            id="payout-account-name"
+            value={accountName}
+            onChange={(e) => setAccountName(e.target.value)}
+            placeholder="Name on the bank account"
+            autoComplete="name"
+            className="input-field"
+          />
+          <button type="button" className="btn-primary mt-5" onClick={() => void submitPayout()} disabled={busy}>
+            {busy ? "Requesting…" : "Request payout"}
+          </button>
+        </div>
+      )}
+
+      {variant === "rider" && payouts.length > 0 && (
+        <>
+          <h2 className="mt-6 text-base font-bold">Payouts</h2>
+          <ul className="mt-2 divide-y divide-teal-input">
+            {payouts.slice(0, 10).map((payout) => (
+              <li key={payout.id} className="flex items-center justify-between gap-3 py-3.5">
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold">
+                    {formatKobo(payout.amount_kobo)} to {payout.bank_name} ····
+                    {payout.account_number.slice(-4)}
+                  </span>
+                  <span className="block text-xs text-muted-light">
+                    {new Date(payout.created_at).toLocaleDateString("en-NG", {
+                      day: "numeric",
+                      month: "short",
+                    })}
+                    {payout.admin_note ? ` · ${payout.admin_note}` : ""}
+                  </span>
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${
+                    payout.status === "paid"
+                      ? "bg-teal-mint text-teal-deep"
+                      : payout.status === "rejected"
+                        ? "bg-cream text-cream-text"
+                        : "bg-teal-input text-muted-light"
+                  }`}
+                >
+                  {payout.status === "pending"
+                    ? "Pending"
+                    : payout.status === "paid"
+                      ? "Paid"
+                      : "Returned"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {variant === "customer" && (
+        <>
+          <h2 className="mt-6 text-base font-bold">Payment history</h2>
+          {wallet.payments.length === 0 ? (
+            <p className="mt-2 rounded-3xl bg-teal-input p-4 text-sm leading-relaxed text-muted-light">
+              No card or transfer payments yet. When you pay with Paystack,
+              the payment and its status will show here.
+            </p>
+          ) : (
+            <ul className="mt-2 divide-y divide-teal-input">
+              {wallet.payments.map((paymentRow) => (
+                <li key={paymentRow.id} className="flex items-center justify-between gap-3 py-3.5">
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold capitalize">
+                      {paymentRow.purpose === "remittance"
+                        ? "Remittance"
+                        : `${paymentRow.method.replaceAll("_", " ")} payment`}
+                    </span>
+                    <span className="block text-xs text-muted-light">
+                      {paymentStatusLabel(paymentRow.payment_status)} ·{" "}
+                      {new Date(paymentRow.created_at).toLocaleDateString("en-NG", {
+                        day: "numeric",
+                        month: "short",
+                      })}
+                    </span>
+                  </span>
+                  <span className="tnum shrink-0 text-sm font-bold">
+                    {formatKobo(paymentRow.amount_kobo)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      <h2 className="mt-6 text-base font-bold">
+        {variant === "rider" ? "Wallet activity" : "Wallet entries"}
+      </h2>
+      {wallet.entries.length === 0 ? (
+        <p className="mt-2 rounded-3xl bg-teal-input p-4 text-sm leading-relaxed text-muted-light">
+          {variant === "rider"
+            ? "No earnings yet. When you complete a delivery, your earning (after commission) and any cash you collected will show here."
+            : "No wallet entries yet."}
+        </p>
+      ) : (
+        <ul className="mt-2 divide-y divide-teal-input">
+          {wallet.entries.map((entry) => (
+            <li key={entry.id} className="flex items-start justify-between gap-3 py-3.5">
+              <span className="min-w-0">
+                <span className="block text-sm font-bold">{entry.label}</span>
+                <span className="block text-xs leading-relaxed text-muted-light">
+                  {entry.description}
+                </span>
+                <span className="block text-xs text-muted-light">
+                  {new Date(entry.created_at).toLocaleDateString("en-NG", {
+                    day: "numeric",
+                    month: "short",
+                  })}{" "}
+                  · Balance after: {formatKobo(entry.balance_after_kobo)}
+                </span>
+              </span>
+              <span
+                className={`tnum shrink-0 text-sm font-bold ${
+                  entry.amount_kobo >= 0 ? "text-teal" : "text-cream-text"
+                }`}
+              >
+                {entry.amount_kobo >= 0 ? "+" : "−"}
+                {formatKobo(Math.abs(entry.amount_kobo))}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {variant === "rider" && (
+        <p className="helper mt-4">
+          Delivery earning is the delivery total minus RouteFlow commission
+          (commission is included in that figure, not charged twice). Cash
+          collected is the fee plus any shop cash you took at the door.
+        </p>
+      )}
+    </div>
   );
 }

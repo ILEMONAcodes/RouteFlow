@@ -3,7 +3,7 @@ from app.modules.payments.schemas import (
     PaymentInitializeRequest,
     PaymentInitializeResponse,
     PaymentVerifyResponse,
-    WebhookEvent,
+    WalletResponse,
 )
 from app.modules.payments.service import PaymentService
 
@@ -12,6 +12,6 @@ __all__ = [
     "PaymentInitializeRequest",
     "PaymentInitializeResponse",
     "PaymentVerifyResponse",
-    "WebhookEvent",
+    "WalletResponse",
     "PaymentService",
 ]

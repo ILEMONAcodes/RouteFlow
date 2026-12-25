@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -14,7 +14,6 @@ from app.models import (
     DocumentStatus,
     IncidentAlert,
     IncidentStatus,
-    LedgerEntry,
     PriceRule,
     User,
     UserRole,
@@ -24,8 +23,6 @@ from app.modules.admin.schemas import (
     DeliveryListItem,
     DocumentReviewRequest,
     IncidentAlertListItem,
-    PayoutRequest,
-    PayoutResponse,
     PriceRuleAdminResponse,
 )
 
@@ -106,39 +103,6 @@ class AdminService:
             )
             for delivery, customer_user, courier_user in result.all()
         ]
-
-    async def process_payout(self, data: PayoutRequest) -> PayoutResponse:
-        courier = await self.db.get(User, data.courier_id)
-        if not courier or courier.role != UserRole.COURIER:
-            raise ValueError("Courier not found")
-
-        balance_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0)).where(LedgerEntry.user_id == courier.id)
-        )
-        balance = balance_result.scalar() or 0
-
-        if balance < data.amount_kobo:
-            raise ValueError("Insufficient balance")
-
-        entry = LedgerEntry(
-            user_id=courier.id,
-            entry_type="payout",
-            amount_kobo=-data.amount_kobo,
-            balance_after_kobo=balance - data.amount_kobo,
-            reference=data.reference,
-            description=f"Admin payout to courier {courier.id}",
-        )
-        self.db.add(entry)
-        await self.db.flush()
-
-        return PayoutResponse(
-            id=str(entry.id),
-            courier_id=str(courier.id),
-            amount_kobo=data.amount_kobo,
-            reference=data.reference,
-            status="completed",
-            created_at=entry.created_at,
-        )
 
     async def list_incident_alerts(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[IncidentAlertListItem]:
         query = (

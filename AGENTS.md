@@ -72,17 +72,24 @@ Before real riders use it, the rider app must be wrapped with Capacitor
 offline PWA support is a planned step, not yet added.
 
 **Prototype data:** clearly named mock data in `apps/web/src/lib/mock/`
-with realistic Abuja examples still powers the desktop dashboard, rider
-earnings/bookings, wallet, and recent-delivery lists — label it as examples
-wherever it shows. Booking prices come from `POST /v1/pricing/quotes` when
+with realistic Abuja examples still powers the desktop dashboard (including
+its Wallet & COD view), rider bookings, and recent-delivery lists — label
+it as examples wherever it shows. The signed-in customer wallet, rider
+earnings, and rider wallet are real ledger/payment figures; guests see a
+sign-in prompt, never example money. Booking prices come from `POST /v1/pricing/quotes` when
 the API is running and fall back to labelled example prices when it is not.
 Phone OTP auth is wired (customer and rider onboarding, pending-approval
 state; document photo upload not built yet, so never fake an upload).
 Delivery creation, rider accept, and pickup/receiver codes are wired end
 to end, with authenticated WebSocket live tracking (status + rider
 location; polling/REST fallback) and photo proof (customer parcel photo
-optional; rider pickup + delivery photos are required gates). Never fake
-a booking, a rider, a live marker, or a photo when the API is offline.
+optional; rider pickup + delivery photos are required gates). Paystack
+card/transfer checkout, COD goods cash, the commission ledger, rider
+wallet/remittance/payout requests, and cancel refunds are wired against
+the Paystack API with mocked HTTP in tests; no live Paystack transaction
+has been run yet (owner test keys still needed), and with no secret key
+checkout fails plainly. Never fake a booking, a rider, a live marker, a
+photo, or a payment when the API or Paystack is offline/unconfigured.
 Rider document upload is still not built and must not reuse the delivery
 photo endpoint.
 Codes are shown only to the customer who booked; the API never sends them
@@ -102,10 +109,10 @@ apps/
                    payments, ratings, safety, admin
                    (each: router, schemas, service)
   web/src/
-    app/           / (customer + rider PWA), /dashboard
+    app/           / (customer + rider PWA), /dashboard, /payment/callback
     features/      dispatch (DispatchApp, Dashboard)
     components/    Logo, AbujaMap
-    lib/           money, api/ (quote + auth + delivery clients), mock/
+    lib/           money, api/ (quote/auth/delivery/live/payments clients), mock/
 ```
 
 Backend code calls the rider a `courier` for clarity; UI copy says rider.
@@ -120,7 +127,7 @@ Repositories run queries. Components never call `fetch` directly.
 
 `users`, `courier_profiles`, `courier_documents`, `courier_vehicles`,
 `service_area`, `landmarks`, `price_rules`, `deliveries`, `delivery_events`,
-`courier_locations`, `payments`, `ledger_entries`, `ratings`,
+`courier_locations`, `payments`, `ledger_entries`, `payouts`, `ratings`,
 `incident_alerts`, `audit_logs`.
 
 - IDs are UUIDs. Timestamps are stored in UTC and shown in Africa/Lagos.
@@ -171,11 +178,23 @@ admin. Ask the owner for real rates; do not invent them. Who pays (sender
 or receiver) and payment type (card, transfer, cash on delivery) are part
 of the delivery, not an afterthought.
 
-**Commission and COD:** configurable commission percentage. Card/transfer
-deliveries credit the rider minus commission. Cash deliveries debit
-commission from the rider wallet; COD cash collected for a shop is tracked
-in the ledger and remitted on a schedule. Block new requests when rider
-debt passes the limit.
+**Commission and COD:** commission is integer `COMMISSION_BPS` basis
+points (default 2000 = 20% placeholder; owner has not set the final rate),
+charged on the price estimate excluding the service fee (platform
+revenue), rounded half up in kobo. Rider earning E = total T − commission
+C, credited only on delivered. Card/transfer (sender pays in app;
+receiver-pays is cash-only in v1) must be paid before riders can see or
+accept the job. COD: rider collects fee T (receiver at door or sender at
+pickup) plus optional goods cash G (`cod_amount_kobo`, separate from the
+fee); settlement writes +E and −(T+G), net −(C+G) owed. Wallet balance is
+the ledger sum: positive withdrawable, negative remit (Paystack checkout
+or admin-recorded manual cash). Payouts are held on request and paid by
+manual ops bank transfer after admin approval — no Paystack Transfers
+yet. Block going online/listing/accepting when balance is below
+−`COURIER_DEBT_LIMIT_KOBO` (default ₦20,000 placeholder), stating the
+amount owed. Settlement and remittance/payout references are
+deterministic and unique so webhook replay, verify + webhook, or double
+complete never double-credits.
 
 ## 7. API
 
@@ -191,9 +210,14 @@ POST /deliveries/{id}/pickup  POST /deliveries/{id}/in-transit
 POST /deliveries/{id}/complete POST /deliveries/{id}/fail
 POST /ratings/deliveries/{id} POST /safety/share-delivery
 POST /couriers/documents      PUT  /couriers/availability
-GET  /couriers/earnings       POST /payments/initialize   POST /payments/webhooks/paystack
+GET  /couriers/earnings       POST /payments/initialize
+GET  /payments/verify/{ref}   POST /payments/remittance/initialize
+GET  /payments/wallet         GET  /payments/wallet/entries
+POST /payments/payouts        GET  /payments/payouts
+POST /payments/webhooks/paystack  (raw-body HMAC-SHA512, secret key)
 POST /pricing/quotes          /admin/* couriers, documents, deliveries,
-                              price rules, payouts, incident alerts
+                              price rules, payouts (list/approve/reject),
+                              remittances (manual cash), incident alerts
 WS  /ws    delivery status, rider position
 ```
 
@@ -207,7 +231,11 @@ through Redis so more than one API instance works.
   five attempts.
 - Short access tokens, rotating refresh tokens in httpOnly cookies.
 - Check role and ownership on every request.
-- Verify Paystack webhook signatures and verify each transaction server-side.
+- Verify Paystack webhook signatures (HMAC-SHA512 over the raw body with
+  the secret key; reject when no secret is configured) and verify each
+  transaction server-side: success only on status success + exact amount
+  + NGN + matching reference. No key means plain 503, never a fake
+  checkout. Card details never touch RouteFlow (hosted checkout).
 - Rider documents and proof photos are private files served by expiring links.
 - Customers see rider photo, name, plate, vehicle and colour before pickup.
 - Share-tracking links expire. Support contact is reachable from tracking.
@@ -330,10 +358,11 @@ Finish and test each phase before the next.
 | 1 | Design system, Logo A, PWA manifest/icons, customer + rider UI, desktop dashboard, mock data | Flow taps through end to end; lint, type-check and build pass |
 | 2 | Wire UI to dispatch API, real quote rates, FCT boundary | Quote and delivery creation tested; outside-FCT rejected |
 | 3 | OTP auth, roles, shop/rider onboarding, admin approval | Unapproved rider cannot go online |
-| 4 | Matching, delivery lifecycle, codes, photo proof, WebSocket tracking | Two browsers complete a cash delivery |
-| 5 | Paystack, COD ledger, commission, payouts | Replayed webhook does not double credit |
-| 6 | Ratings, share tracking, admin, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
-| 7 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
+| 4 | Matching, delivery lifecycle, codes | Two browsers complete a cash delivery |
+| 5 | WebSocket tracking, photo proof | Live marker + required pickup/proof photos |
+| 6 | Paystack, COD ledger, commission, payouts | Replayed webhook does not double credit (mocked Paystack; live test keys pending) |
+| 7 | Ratings, share tracking, admin, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
+| 8 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
 
 ## 12. Working rules
 

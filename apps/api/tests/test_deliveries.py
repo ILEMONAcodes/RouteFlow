@@ -10,11 +10,15 @@ import pytest
 
 from app.core.storage import LocalFileStorage
 from app.models import (
+    CourierDocument,
     CourierProfile,
     CourierStatus,
     CourierVehicle,
     Delivery,
     DeliveryEvent,
+    LedgerEntry,
+    Payment,
+    Payout,
     User,
     UserRole,
 )
@@ -57,6 +61,12 @@ class _Result:
     def scalars(self):
         return _Scalars(self._rows)
 
+    def scalar(self):
+        return self._rows[0] if self._rows else None
+
+    def all(self):
+        return [(row,) for row in self._rows]
+
 
 class StubSession:
     """In-memory AsyncSession stand-in filtering by compiled query params."""
@@ -64,21 +74,39 @@ class StubSession:
     def __init__(self):
         self.users: list[User] = []
         self.profiles: list[CourierProfile] = []
+        self.documents: list[CourierDocument] = []
         self.vehicles: list[CourierVehicle] = []
         self.deliveries: list[Delivery] = []
         self.events: list[DeliveryEvent] = []
+        self.payments: list[Payment] = []
+        self.ledger: list[LedgerEntry] = []
+        self.payouts: list[Payout] = []
 
     def _rows_for(self, entity):
         return {
             User: self.users,
             CourierProfile: self.profiles,
+            CourierDocument: self.documents,
             CourierVehicle: self.vehicles,
             Delivery: self.deliveries,
             DeliveryEvent: self.events,
+            Payment: self.payments,
+            LedgerEntry: self.ledger,
+            Payout: self.payouts,
         }.get(entity, [])
 
     async def execute(self, stmt):
         entity = stmt.column_descriptions[0]["entity"]
+        if entity is None or "sum(" in str(stmt).lower():
+            # Aggregate (ledger balance SUM): filter by user_id param.
+            params = stmt.compile().params
+            user_id = params.get("user_id_1") or params.get("user_id")
+            total = sum(
+                entry.amount_kobo
+                for entry in self.ledger
+                if user_id is None or entry.user_id == user_id
+            )
+            return _Result([total])
         rows = list(self._rows_for(entity))
         grouped: dict[str, list] = {}
         for key, value in stmt.compile().params.items():
@@ -90,6 +118,15 @@ class StubSession:
                 rows = [row for row in rows if getattr(row, column) in values]
         if "requested_at DESC" in str(stmt):
             rows.sort(key=lambda row: row.requested_at, reverse=True)
+        if "created_at DESC" in str(stmt):
+            rows.sort(
+                key=lambda row: row.created_at or datetime.min.replace(tzinfo=UTC),
+                reverse=True,
+            )
+        if "created_at ASC" in str(stmt):
+            rows.sort(
+                key=lambda row: row.created_at or datetime.min.replace(tzinfo=UTC)
+            )
         return _Result(rows)
 
     def add(self, obj):
@@ -99,7 +136,17 @@ class StubSession:
             obj.created_at = datetime.now(UTC)
         if getattr(obj, "updated_at", None) is None and hasattr(obj, "updated_at"):
             obj.updated_at = datetime.now(UTC)
-        for entity in (User, CourierProfile, CourierVehicle, Delivery, DeliveryEvent):
+        for entity in (
+            User,
+            CourierDocument,
+    CourierProfile,
+            CourierVehicle,
+            Delivery,
+            DeliveryEvent,
+            Payment,
+            LedgerEntry,
+            Payout,
+        ):
             if isinstance(obj, entity):
                 self._rows_for(entity).append(obj)
                 return
@@ -111,7 +158,17 @@ class StubSession:
         pass
 
     async def flush(self):
-        for rows in (self.users, self.profiles, self.vehicles, self.deliveries, self.events):
+        for rows in (
+            self.users,
+            self.profiles,
+            self.documents,
+            self.vehicles,
+            self.deliveries,
+            self.events,
+            self.payments,
+            self.ledger,
+            self.payouts,
+        ):
             for obj in rows:
                 if getattr(obj, "id", None) is None:
                     obj.id = uuid.uuid4()

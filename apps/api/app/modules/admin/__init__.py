@@ -4,8 +4,6 @@ from app.modules.admin.schemas import (
     DeliveryListItem,
     DocumentReviewRequest,
     IncidentAlertListItem,
-    PayoutRequest,
-    PayoutResponse,
     PriceRuleAdminResponse,
 )
 from app.modules.admin.service import AdminService
@@ -15,8 +13,6 @@ __all__ = [
     "CourierListItem",
     "DocumentReviewRequest",
     "DeliveryListItem",
-    "PayoutRequest",
-    "PayoutResponse",
     "IncidentAlertListItem",
     "PriceRuleAdminResponse",
     "AdminService",

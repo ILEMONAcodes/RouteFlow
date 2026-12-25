@@ -26,7 +26,12 @@ class Settings(BaseSettings):
 
     paystack_secret_key: str | None = None
     paystack_public_key: str | None = None
+    # Optional override only. Paystack signs webhooks with the secret key;
+    # leave this empty unless operations deliberately rotates a separate
+    # webhook secret. Webhooks are rejected when neither is configured.
     paystack_webhook_secret: str | None = None
+    # Browser origin Paystack returns to after checkout.
+    public_web_url: str = "http://localhost:3000"
 
     map_provider: str = "maplibre"
     map_api_key: str | None = None
@@ -54,8 +59,13 @@ class Settings(BaseSettings):
     matching_scheduled_lead_minutes: int = 60
 
 
-    commission_percentage: float = 0.20
-    courier_debt_limit_kobo: int = 50000
+    # Placeholder commission: 2000 basis points = 20%. The owner has not
+    # set a final rate; change COMMISSION_BPS in the environment. Applied
+    # to the delivery price estimate excluding the service fee.
+    commission_bps: int = Field(default=2000, ge=0, le=10000)
+    # Placeholder COD debt ceiling (₦20,000). A courier whose wallet is
+    # below -limit cannot go online or accept until they remit.
+    courier_debt_limit_kobo: int = Field(default=2_000_000, ge=0)
 
 
 @lru_cache
