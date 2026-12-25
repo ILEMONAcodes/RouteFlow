@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,11 +10,18 @@ from app.modules.admin.schemas import (
     DeliveryListItem,
     DocumentReviewRequest,
     IncidentAlertListItem,
-    PayoutRequest,
-    PayoutResponse,
     PriceRuleAdminResponse,
 )
 from app.modules.admin.service import AdminService
+from app.modules.payments.paystack import PaymentError
+from app.modules.payments.router import get_payment_service
+from app.modules.payments.schemas import (
+    ManualRemittanceRequest,
+    ManualRemittanceResponse,
+    PayoutResponse,
+    PayoutReviewRequest,
+)
+from app.modules.payments.service import PaymentService
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -62,16 +71,64 @@ async def list_deliveries(
     return await service.list_deliveries(status, limit, offset)
 
 
-@router.post("/payouts", response_model=PayoutResponse)
-async def process_payout(
-    data: PayoutRequest,
+@router.get("/payouts", response_model=list[PayoutResponse])
+async def list_payouts(
+    status: str | None = None,
     _=Depends(require_admin),
-    service: AdminService = Depends(get_admin_service),
+    service: PaymentService = Depends(get_payment_service),
 ):
+    """Payout requests awaiting manual bank transfer by ops."""
     try:
-        return await service.process_payout(data)
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        return await service.list_payouts(status)
+    except PaymentError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+
+
+@router.post("/payouts/{payout_id}/approve", response_model=PayoutResponse)
+async def approve_payout(
+    payout_id: str,
+    data: PayoutReviewRequest,
+    admin=Depends(require_admin),
+    service: PaymentService = Depends(get_payment_service),
+):
+    """Mark paid after ops make the manual bank transfer."""
+    try:
+        return await service.review_payout(
+            UUID(payout_id), admin.sub, approve=True, note=data.note
+        )
+    except (PaymentError, ValueError) as e:
+        code = e.status_code if isinstance(e, PaymentError) else 400
+        raise HTTPException(status_code=code, detail=str(e)) from e
+
+
+@router.post("/payouts/{payout_id}/reject", response_model=PayoutResponse)
+async def reject_payout(
+    payout_id: str,
+    data: PayoutReviewRequest,
+    admin=Depends(require_admin),
+    service: PaymentService = Depends(get_payment_service),
+):
+    """Reject and reverse the payout hold back to the rider wallet."""
+    try:
+        return await service.review_payout(
+            UUID(payout_id), admin.sub, approve=False, note=data.note
+        )
+    except (PaymentError, ValueError) as e:
+        code = e.status_code if isinstance(e, PaymentError) else 400
+        raise HTTPException(status_code=code, detail=str(e)) from e
+
+
+@router.post("/remittances", response_model=ManualRemittanceResponse)
+async def record_manual_remittance(
+    data: ManualRemittanceRequest,
+    admin=Depends(require_admin),
+    service: PaymentService = Depends(get_payment_service),
+):
+    """Record cash a rider handed to the office. Reference is idempotent."""
+    try:
+        return await service.record_manual_remittance(admin.sub, data)
+    except PaymentError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
 
 
 @router.get("/incidents", response_model=list[IncidentAlertListItem])

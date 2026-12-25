@@ -47,6 +47,8 @@ from app.modules.deliveries.schemas import (
     FailDeliveryRequest,
 )
 from app.modules.live.service import ACTIVE_LOCATION_STATUSES, get_courier_location
+from app.modules.payments.money import cash_to_collect_kobo, settlement_for
+from app.modules.payments.service import PaymentService
 from app.modules.pricing.service import PricingService
 
 settings = get_settings()
@@ -157,9 +159,11 @@ class DeliveryService:
         redis_client: Any = None,
         storage: FileStorage | None = None,
         bus: DeliveryEventBus | None = None,
+        payment_service: PaymentService | None = None,
     ):
         self.db = db
         self.pricing = PricingService(db)
+        self.payments = payment_service or PaymentService(db)
         self._redis_client = redis_client
         self._storage = storage
         self.bus = bus or get_event_bus()
@@ -208,6 +212,26 @@ class DeliveryService:
             if scheduled_for <= datetime.now(UTC):
                 raise DeliveryError("Choose a pickup time in the future.")
 
+        payment_method = (
+            PaymentMethod.CASH_ON_DELIVERY
+            if data.payment_method == "cash"
+            else PaymentMethod(data.payment_method)
+        )
+        who_pays = WhoPays(data.who_pays)
+        if who_pays == WhoPays.RECEIVER and payment_method in (
+            PaymentMethod.CARD,
+            PaymentMethod.TRANSFER,
+        ):
+            raise DeliveryError(
+                "Receiver-pays card payment is not available yet. "
+                "Choose cash on delivery when the receiver pays."
+            )
+        if data.cod_amount_kobo > 0 and payment_method != PaymentMethod.CASH_ON_DELIVERY:
+            raise DeliveryError(
+                "Cash to collect for the shop only applies to cash on "
+                "delivery. Remove it or choose cash on delivery."
+            )
+
         await self.pricing.validate_service_area(data.pickup_lat, data.pickup_lng)
         await self.pricing.validate_service_area(data.dropoff_lat, data.dropoff_lng)
 
@@ -248,8 +272,9 @@ class DeliveryService:
             receiver_phone=data.receiver_phone,
             gate_instruction=data.gate_instruction,
             pickup_photo_url=None,
-            who_pays=WhoPays(data.who_pays),
-            payment_method=PaymentMethod(data.payment_method),
+            who_pays=who_pays,
+            payment_method=payment_method,
+            cod_amount_kobo=data.cod_amount_kobo,
             pickup_lat=Decimal(str(data.pickup_lat)),
             pickup_lng=Decimal(str(data.pickup_lng)),
             pickup_address=data.pickup_address,
@@ -327,6 +352,10 @@ class DeliveryService:
                 continue
             if vehicle and vehicle.vehicle_type != delivery.vehicle_type.value:
                 continue
+            if not await self.payments.is_delivery_paid(delivery):
+                # Unpaid card/transfer jobs are not rider work yet; COD
+                # jobs are available immediately.
+                continue
             available.append(delivery)
 
         if profile.current_lat is not None and profile.current_lng is not None:
@@ -372,6 +401,9 @@ class DeliveryService:
         delivery.cancellation_reason = data.reason
         delivery.cancelled_by_role = user_role
         delivery.cancelled_at = datetime.now(UTC)
+        # Paid card/transfer -> refund_pending + Paystack refund attempt;
+        # unpaid attempts are abandoned. Never blocks the cancel itself.
+        await self.payments.refund_for_cancelled_delivery(delivery)
         return await self._build_response(delivery, user_role, user_id)
 
     async def accept_delivery(self, delivery_id: UUID, courier_id: UUID) -> DeliveryResponse:
@@ -395,6 +427,7 @@ class DeliveryService:
                 "closer to the pickup time."
             )
 
+        await self.payments.assert_delivery_paid_for_accept(delivery)
         profile = await self._require_available_courier(courier_id)
         vehicle = await self._get_active_vehicle(profile.id)
         if vehicle and vehicle.vehicle_type != delivery.vehicle_type.value:
@@ -483,6 +516,9 @@ class DeliveryService:
             raise DeliveryConflictError(
                 "Take a delivery photo before completing."
             )
+        # Check before consuming a code attempt: an unpaid card job can
+        # never settle, so completion must not proceed.
+        await self.payments.assert_settleable(delivery)
         await self._verify_code(delivery, "receiver", delivery.receiver_code, data.receiver_code)
         delivery.receiver_code_verified_at = datetime.now(UTC)
         await self._log_event(
@@ -490,7 +526,10 @@ class DeliveryService:
         )
         await self._transition_status(delivery, DeliveryStatus.DELIVERED, "courier", courier_id)
         delivery.delivered_at = datetime.now(UTC)
-        delivery.price_final_kobo = delivery.price_estimate_kobo + delivery.service_fee_kobo
+        # Settlement is in the same transaction: delivered status and
+        # ledger entries commit or roll back together, exactly once via
+        # deterministic ledger references.
+        await self.payments.settle_delivery(delivery)
 
         profile = await self._get_courier_profile(courier_id)
         if profile:
@@ -818,6 +857,7 @@ class DeliveryService:
             )
         if not profile.is_online:
             raise DeliveryConflictError("Go online to see and accept delivery requests.")
+        await self.payments.assert_courier_can_work(courier_id)
         return profile
 
     async def _get_courier_profile(self, courier_user_id: UUID) -> CourierProfile | None:
@@ -961,6 +1001,13 @@ class DeliveryService:
             distance_km=float(delivery.distance_km) if delivery.distance_km else None,
             duration_min=delivery.duration_min,
             total_kobo=_total_kobo(delivery),
+            cod_amount_kobo=delivery.cod_amount_kobo or 0,
+            cash_to_collect_kobo=cash_to_collect_kobo(delivery),
+            payment_status=(
+                "cod_due"
+                if delivery.payment_method == PaymentMethod.CASH_ON_DELIVERY
+                else "paid"
+            ),
             who_pays=delivery.who_pays.value,
             payment_method=delivery.payment_method.value,
             receiver_first_name=(delivery.receiver_name or "").split(" ")[0],
@@ -1048,6 +1095,14 @@ class DeliveryService:
             price_final_kobo=delivery.price_final_kobo,
             commission_kobo=delivery.commission_kobo,
             service_fee_kobo=delivery.service_fee_kobo,
+            cod_amount_kobo=delivery.cod_amount_kobo or 0,
+            cash_to_collect_kobo=cash_to_collect_kobo(delivery),
+            payment_status=await self.payments.delivery_payment_status(delivery),
+            courier_earning_kobo=(
+                settlement_for(delivery, settings.commission_bps).earning_kobo
+                if viewer_role in ("courier", "admin")
+                else None
+            ),
             pickup_code=delivery.pickup_code if show_codes else None,
             receiver_code=delivery.receiver_code if show_codes else None,
             requested_at=delivery.requested_at,

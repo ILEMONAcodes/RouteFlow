@@ -20,6 +20,7 @@ from app.modules.deliveries.service import (
     DeliveryService,
     PhotoData,
 )
+from app.modules.payments.paystack import PaymentError
 
 router = APIRouter(prefix="/deliveries", tags=["deliveries"])
 
@@ -41,7 +42,7 @@ def _require_role(token_data, role: str) -> None:
 
 
 def _http_error(error: Exception) -> HTTPException:
-    if isinstance(error, DeliveryError):
+    if isinstance(error, DeliveryError | PaymentError):
         return HTTPException(status_code=error.status_code, detail=str(error))
     # Pricing/service-area validation raises plain ValueError with a
     # customer-ready message (for example the FCT boundary message).

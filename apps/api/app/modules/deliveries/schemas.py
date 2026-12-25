@@ -27,6 +27,9 @@ class DeliveryCreate(BaseModel):
     payment_method: str = Field(
         "cash_on_delivery", pattern=r"^(cash|card|transfer|cash_on_delivery)$"
     )
+    # Goods cash to collect from the receiver for the sender/shop.
+    # Cash-on-delivery only; separate from the delivery fee total.
+    cod_amount_kobo: int = Field(0, ge=0, le=200_000_000)
 
 
 class DeliveryResponse(BaseModel):
@@ -62,6 +65,13 @@ class DeliveryResponse(BaseModel):
     price_final_kobo: int | None
     commission_kobo: int | None
     service_fee_kobo: int
+    cod_amount_kobo: int
+    # Total cash the rider handles on COD: fee total + goods cash.
+    cash_to_collect_kobo: int
+    # unpaid|processing|paid|refund_pending|refunded|failed|cod_due|cod_settled
+    payment_status: str
+    # Rider earning (total - commission); only for courier/admin viewers.
+    courier_earning_kobo: int | None = None
     pickup_code: str | None
     receiver_code: str | None
     requested_at: datetime
@@ -123,6 +133,9 @@ class AvailableDeliveryResponse(BaseModel):
     distance_km: float | None
     duration_min: int | None
     total_kobo: int
+    cod_amount_kobo: int
+    cash_to_collect_kobo: int
+    payment_status: str
     who_pays: str
     payment_method: str
     receiver_first_name: str

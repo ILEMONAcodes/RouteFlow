@@ -1,4 +1,5 @@
 import { apiRequest, AuthApiError } from "@/lib/api/auth";
+import type { PaymentStatus } from "@/lib/api/payments";
 import type { VehicleType } from "@/lib/mock/dispatch";
 
 export type DeliveryStatus =
@@ -63,7 +64,15 @@ export interface Delivery {
   /** Server-computed total. The UI never re-derives money. */
   total_kobo: number;
   price_final_kobo: number | null;
+  commission_kobo: number | null;
   service_fee_kobo: number;
+  /** Goods cash to collect for the sender/shop (COD only). */
+  cod_amount_kobo: number;
+  /** Fee total + goods cash the rider handles on COD. */
+  cash_to_collect_kobo: number;
+  payment_status: PaymentStatus;
+  /** Total minus commission; only sent to courier/admin viewers. */
+  courier_earning_kobo: number | null;
   /** Only present for the customer who booked. Riders never receive codes. */
   pickup_code: string | null;
   receiver_code: string | null;
@@ -105,6 +114,9 @@ export interface AvailableDelivery {
   distance_km: number | null;
   duration_min: number | null;
   total_kobo: number;
+  cod_amount_kobo: number;
+  cash_to_collect_kobo: number;
+  payment_status: PaymentStatus;
   who_pays: "sender" | "receiver";
   payment_method: string;
   receiver_first_name: string;
@@ -130,6 +142,7 @@ export interface CreateDeliveryInput {
   gate_instruction?: string;
   who_pays: "sender" | "receiver";
   payment_method: "card" | "transfer" | "cash_on_delivery";
+  cod_amount_kobo?: number;
 }
 
 export type DeliveryErrorKind = "offline" | "server" | "unauthorized" | "conflict";

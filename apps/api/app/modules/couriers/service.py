@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -15,6 +15,8 @@ from app.models import (
     DocumentStatus,
     DocumentType,
     LedgerEntry,
+    Payout,
+    PayoutStatus,
     User,
     UserRole,
 )
@@ -27,6 +29,8 @@ from app.modules.couriers.schemas import (
     CourierVehicleResponse,
     EarningsResponse,
 )
+
+from app.modules.payments.service import PaymentService
 
 settings = get_settings()
 
@@ -140,6 +144,8 @@ class CourierService:
                 )
             if data.lat is None or data.lng is None:
                 raise ValueError("Turn on location so we can send you nearby requests.")
+            # COD debt ceiling: remit before taking more cash jobs.
+            await PaymentService(self.db).assert_courier_can_work(user_id)
 
         profile.is_online = data.is_online
         if data.lat is not None:
@@ -165,68 +171,55 @@ class CourierService:
         return await self.get_profile(user_id)
 
     async def get_earnings(self, user_id: UUID) -> EarningsResponse:
+        """Real ledger-derived earnings.
+
+        Today/week/month sum delivery_earning entries only (remittances
+        and payout reversals are not earnings). Pending payout is the
+        sum of payout requests awaiting ops transfer; debt is how far
+        the wallet balance is below zero (COD cash owed).
+        """
         await self._get_profile_by_user(user_id)  # 404 if no courier profile
         now = datetime.now(UTC)
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         week_start = today_start - timedelta(days=today_start.weekday())
         month_start = today_start.replace(day=1)
 
-        today_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
-            .where(
-                LedgerEntry.user_id == user_id,
-                LedgerEntry.created_at >= today_start,
-                LedgerEntry.amount_kobo > 0,
-            )
+        result = await self.db.execute(
+            select(LedgerEntry).where(LedgerEntry.user_id == user_id)
         )
-        today_kobo = today_result.scalar() or 0
+        entries = list(result.scalars().all())
+        balance = sum(entry.amount_kobo for entry in entries)
 
-        week_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
-            .where(
-                LedgerEntry.user_id == user_id,
-                LedgerEntry.created_at >= week_start,
-                LedgerEntry.amount_kobo > 0,
-            )
-        )
-        week_kobo = week_result.scalar() or 0
+        def earned_since(start: datetime) -> int:
+            total = 0
+            for entry in entries:
+                if entry.entry_type != "delivery_earning":
+                    continue
+                created = entry.created_at
+                if created is None:
+                    continue
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=UTC)
+                if created >= start:
+                    total += entry.amount_kobo
+            return total
 
-        month_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
-            .where(
-                LedgerEntry.user_id == user_id,
-                LedgerEntry.created_at >= month_start,
-                LedgerEntry.amount_kobo > 0,
+        payout_result = await self.db.execute(
+            select(Payout).where(
+                Payout.courier_id == user_id,
+                Payout.status == PayoutStatus.PENDING,
             )
         )
-        month_kobo = month_result.scalar() or 0
-
-        pending_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
-            .where(
-                LedgerEntry.user_id == user_id,
-                LedgerEntry.amount_kobo > 0,
-                LedgerEntry.entry_type == "delivery_payout_pending",
-            )
+        pending_payout_kobo = sum(
+            payout.amount_kobo for payout in payout_result.scalars().all()
         )
-        pending_payout_kobo = pending_result.scalar() or 0
-
-        debt_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
-            .where(
-                LedgerEntry.user_id == user_id,
-                LedgerEntry.amount_kobo < 0,
-                LedgerEntry.entry_type.in_(["commission_debit", "debt_settlement"]),
-            )
-        )
-        debt_kobo = abs(debt_result.scalar() or 0)
 
         return EarningsResponse(
-            today_kobo=today_kobo,
-            this_week_kobo=week_kobo,
-            this_month_kobo=month_kobo,
+            today_kobo=earned_since(today_start),
+            this_week_kobo=earned_since(week_start),
+            this_month_kobo=earned_since(month_start),
             pending_payout_kobo=pending_payout_kobo,
-            debt_kobo=debt_kobo,
+            debt_kobo=max(0, -balance),
         )
 
     async def _get_profile_by_user(self, user_id: UUID) -> CourierProfile:

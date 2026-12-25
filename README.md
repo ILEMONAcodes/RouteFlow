@@ -24,7 +24,7 @@ delivery, and cash-on-delivery records for shops.
 | Frontend ↔ backend wiring | Live quotes, phone OTP auth, real delivery creation / rider accept / pickup + receiver codes, WebSocket live tracking + photo proof, with polling fallback |
 | Auth | Phone OTP sign-in wired for customers/shops and riders, with onboarding and admin approval state; guests can browse and get prices, sign-in is required to request a rider |
 | Photo proof, live location | Wired: rider pickup + delivery photos are required gates; live rider marker over WebSocket with REST/polling fallback |
-| Payments | Planned (Paystack/COD ledger, commission, payouts) |
+| Payments | Wired: Paystack card/transfer checkout + verify/webhook, COD goods cash, commission ledger, rider wallet/remittance/payout requests, refunds on cancel. Needs owner Paystack test keys to exercise live; dashboard Wallet & COD still example data |
 | Service worker / offline PWA | Planned |
 
 Signed-in customers book real deliveries and approved online riders accept
@@ -40,8 +40,11 @@ ever shown to the customer who booked — the API never sends them to the
 rider, who must ask for them in person. An unaccepted instant request
 stays open for the matching window (15 minutes by default), then expires;
 scheduled deliveries open to riders 60 minutes before pickup. The desktop
-dashboard, rider earnings/bookings, wallet, and recent-delivery lists are
-still labelled prototype examples (`apps/web/src/lib/mock/dispatch.ts`).
+dashboard, rider bookings, and recent-delivery lists are
+still labelled prototype examples (`apps/web/src/lib/mock/dispatch.ts`);
+the customer wallet, rider earnings, and rider wallet are real
+ledger/payment figures for signed-in users (guests see a sign-in prompt,
+never example money).
 Prices come from
 `POST /v1/pricing/quotes` when the backend is running; when it is not, the
 booking flow falls back to clearly labelled example prices. The rates behind
@@ -91,8 +94,9 @@ python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
   → receiver code. Both photos are required: the API refuses pickup
   without a pickup photo and completion without a delivery photo.
   Dropping a job before pickup releases it to other riders. Guest and
-  unapproved riders see labelled example requests; earnings and bookings
-  are still examples.
+  unapproved riders see labelled example requests and bookings; a
+  signed-in rider's Earnings tab is the real wallet (earnings after
+  commission, cash owed, remit online, payout requests).
 - **Desktop dashboard** (`/dashboard`): example jobs queue with
   needs-attention filters, Abuja map, job detail timeline, create-delivery
   drawer with live pricing, riders list, and Wallet & COD view. Dashboard
@@ -114,9 +118,9 @@ yet — that is a launch TODO (see below).
 - **Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 (async),
   Alembic, PostgreSQL with PostGIS, Redis, ARQ
 - **Frontend:** Next.js 14 App Router, TypeScript, Tailwind CSS, Phosphor icons
-- **Services (behind interfaces):** Termii SMS OTP, S3-compatible photo
-  storage (local disk in development); planned: Paystack payments,
-  maps/routing provider
+- **Services (behind interfaces):** Termii SMS OTP, Paystack checkout
+  (card/bank transfer, refunds, remittance), S3-compatible photo
+  storage (local disk in development); planned: maps/routing provider
 
 ## Structure
 
@@ -133,10 +137,11 @@ RouteFlow/
       migrations/         Alembic — initial migration is the dispatch schema
     web/                  Next.js frontend
       src/
-        app/              / customer + rider PWA, /dashboard
+        app/              / customer + rider PWA, /dashboard,
+                          /payment/callback (Paystack return + verify)
         features/dispatch/  DispatchApp (customer/rider), Dashboard
         components/       Logo, AbujaMap
-        lib/              money (kobo), api (quote/auth/delivery/live clients), mock prototype data
+        lib/              money (kobo), api (quote/auth/delivery/live/payments clients), mock prototype data
       public/             manifest, PWA icons, Abuja hero image
   docker-compose.yml
   AGENTS.md               product, design, and engineering rules
@@ -194,9 +199,93 @@ poetry run alembic upgrade head
 
 > The initial Alembic migration was rewritten for the dispatch schema while
 > the product is pre-launch (it now also includes the `photo_uploaded`
-> delivery-event type). Existing local databases must be recreated before
-> running `alembic upgrade head`; do not upgrade an old local database in
-> place.
+> delivery-event type, `deliveries.cod_amount_kobo`, the payments table
+> shape for checkout attempts/remittances/refunds, a unique ledger-entry
+> reference, and the `payouts` table). Existing local databases must be
+> recreated before running `alembic upgrade head`; do not upgrade an old
+> local database in place.
+
+## Money model (payments, COD, commission, wallet)
+
+All money is integer **kobo**. Balances come from an append-only ledger
+(`ledger_entries`); corrections are reversal entries, never edits. For a
+delivery: **T** = total (price estimate + service fee), **C** =
+commission, **E = T − C** = rider earning, **G** = `cod_amount_kobo`,
+the optional goods cash the rider collects for the sender/shop (separate
+from the delivery fee, never merged into the price).
+
+Commission is `COMMISSION_BPS` basis points (default `2000` = 20%, a
+**placeholder — the owner has not set the final rate**), charged on the
+price estimate **excluding** the service fee; the service fee is platform
+revenue. Integer math, rounded half up to the nearest kobo.
+
+| Case | What happens | Ledger on delivered |
+|---|---|---|
+| Card / transfer (sender pays in app) | Paystack collects **T** before riders can see or accept the job. Unpaid card jobs are hidden from Available Requests and cannot be accepted. | Rider `+E` (`delivery_earning`). Platform keeps C + service fee. No cash entries. |
+| Cash on delivery, receiver pays | Rider collects **T + G** in cash at the door. | Rider `+E` and `−(T+G)` (`cash_collected`); net `−(C+G)` = exactly what the rider owes platform/shop. |
+| Cash on delivery, sender pays | Rider collects fee **T** in cash at pickup and goods **G** from the receiver. | Same entries; net `−(C+G)`. |
+| Remittance (rider owes) | Rider pays online via Paystack (`POST /v1/payments/remittance/initialize`) or cash at the office recorded by admin (`POST /v1/admin/remittances`). | `+amount` (`remittance` / `manual_remittance`), idempotent per reference. |
+| Payout (platform owes rider) | Rider requests payout with bank details; amount is held immediately. Ops sends a manual bank transfer, then admin approves (`POST /v1/admin/payouts/{id}/approve`); reject returns the hold. No Paystack Transfers API yet. | `−amount` (`payout_hold`); reject adds `+amount` (`payout_reversal`). Approve moves no money in the ledger (hold already debited). |
+| Refund | Customer cancels a **paid** card/transfer delivery before pickup: Paystack refund is requested, payment becomes `refund_pending`, webhook `refund.processed`/`refund.failed` settles the status. If the refund call fails, it stays `refund_pending` with an ops note and the cancel still succeeds. Unpaid attempts are abandoned with no refund call. Cancel after pickup stays refused. | No earning was credited before delivered, so normally no ledger entry. |
+
+Wallet balance = sum of a rider's ledger entries. Positive = RouteFlow
+owes the rider (withdrawable). Negative = rider owes (remit). A rider
+whose balance is below `−COURIER_DEBT_LIMIT_KOBO` (default ₦20,000,
+placeholder) cannot go online, list, or accept jobs; the error states
+the amount owed. Earnings are credited **only on delivered**, never at
+payment success, and settlement is idempotent: replayed webhooks,
+verify + webhook both firing, or a double complete cannot double-credit
+(deterministic ledger references + unique constraint). Payment success
+requires Paystack `status=success` **and** exact amount, NGN currency,
+and matching reference, checked server-side on both verify and webhook.
+Webhooks are HMAC-SHA512 over the **raw body** with the secret key;
+with no secret configured the webhook is rejected, never accepted.
+With no `PAYSTACK_SECRET_KEY`, checkout/remittance return a plain 503
+("Card payment is not ready yet. Choose cash on delivery for now.") and
+no fake checkout or payment row is created. Delivery responses expose
+`payment_status`: `unpaid | processing | paid | refund_pending |
+refunded | failed | cod_due | cod_settled`.
+
+### Test Paystack locally (test mode)
+
+No live Paystack transaction has been run by the agent — there are no
+keys in the repo. To test with your own **test** keys:
+
+1. In the Paystack dashboard (test mode), copy the test secret/public
+   keys into `.env` only (`PAYSTACK_SECRET_KEY=sk_test_…`,
+   `PAYSTACK_PUBLIC_KEY=pk_test_…`). Never paste keys into chat or
+   commit them. Keep `PUBLIC_WEB_URL=http://localhost:3000` locally.
+2. Recreate the local database (schema changed, see Docker note above),
+   then start the stack.
+3. As a customer, book a sender-pays **card** delivery and add an email
+   for the receipt if asked. You are redirected to Paystack checkout.
+   Pay with Paystack's test card `4084 0840 8408 4081`, any future
+   expiry, CVV `408` (PIN `0000` / OTP `123456` if asked; check
+   Paystack's test-card docs if it declines).
+4. Paystack returns you to `/payment/callback`, which verifies
+   server-side and shows "Payment received"; the delivery then appears
+   in the rider's Available Requests (it is hidden until paid). Complete
+   the delivery and check the rider Earnings tab: earning = total −
+   commission, credited only after delivery.
+5. Also try: abandon checkout (tracking shows "Payment not completed"
+   with Pay now / Cancel; riders never see it), cancel a paid delivery
+   before pickup (refund pending), a COD booking with "Cash to collect
+   for the shop" (rider wallet then owes commission + goods cash),
+   Remit now from the rider wallet, and a payout request approved via
+   the admin API after a manual transfer.
+6. **Webhooks locally** need a public URL: expose the API with a tunnel
+   (for example `ngrok http 8000`) and set the test webhook URL in the
+   Paystack dashboard to `https://<tunnel>/v1/payments/webhooks/paystack`.
+   Without a tunnel, the callback verify in step 4 covers the basic
+   local flow; refund/remittance completion then also relies on verify
+   or the tunnel webhook, so set the webhook up before production.
+
+Ops process: riders remit COD cash online or at the office (admin
+records manual remittances with a reference); payout requests are
+checked against the ledger, paid by manual bank transfer, then approved
+in the admin API (reject returns the hold with a note). The desktop
+dashboard Wallet & COD view is still example data — use the rider
+wallet and admin API figures, not the dashboard, for real money.
 
 ## Test a real delivery locally (two browsers)
 
@@ -232,8 +321,12 @@ the API console (`docker-compose logs -f api`).
    note.
 4. **Customer browser**: sign in with the other phone number, book an
    instant delivery (for example Wuse Market → Gwarimpa Estate gate, bike),
-   optionally add a parcel photo in step 2, and tap **Request rider**.
-   The finding screen is live — no fake rider.
+   optionally add a parcel photo in step 2. For the simplest local test
+   choose **Receiver pays → Cash on delivery** (no Paystack keys needed),
+   optionally add "Cash to collect for the shop", and tap **Request
+   rider**. The finding screen is live — no fake rider. (Sender-pays
+   card/transfer needs Paystack test keys — see Money model above; an
+   unpaid card delivery will not appear for the rider.)
 5. The request appears in the rider browser within a few seconds. Tap
    **Accept**. The customer screen shows “Live”, the rider name/plate,
    the pickup + receiver codes, and the rider marker once location
@@ -245,9 +338,13 @@ the API console (`docker-compose logs -f api`).
    saved — then **I am on my way**. The customer timeline updates live;
    stop the API's WebSocket path or go offline in DevTools to watch the
    “Reconnecting…” state and polling fallback.
-7. Rider: **Take delivery photo**, enter the receiver code from the
-   customer screen, and tap **Complete delivery**. The customer sees the
-   delivered receipt with the server total and both real photos.
+7. Rider: **Take delivery photo**, collect the cash shown on the job
+   (fee + any shop cash) **before** asking for the receiver code, enter
+   the receiver code from the customer screen, and tap **Complete
+   delivery**. The customer sees the delivered receipt with the server
+   total, payment status, cash collected, and both real photos. The
+   rider Earnings tab now shows the earning and, for COD, the amount
+   owed (commission + shop cash) with a Remit now button.
 
 Things worth trying: wrong codes (attempts are limited when Redis is
 running), rider dropping the job before pickup (it returns to available
@@ -270,8 +367,15 @@ POST /v1/deliveries/{id}/photos  (multipart: kind=parcel|pickup|proof)
 WS   /v1/ws                      (auth first message, then subscribe/location)
 POST /v1/couriers/location       (REST fallback for rider location)
 GET  /v1/files/{key}             (local-dev photos only; S3 uses signed URLs)
-/v1/customers   /v1/couriers   /v1/payments   /v1/ratings
-/v1/safety      /v1/admin/*
+POST /v1/payments/initialize     GET  /v1/payments/verify/{reference}
+POST /v1/payments/remittance/initialize
+GET  /v1/payments/wallet         GET  /v1/payments/wallet/entries
+POST /v1/payments/payouts        GET  /v1/payments/payouts
+POST /v1/payments/webhooks/paystack  (raw-body HMAC-SHA512 signature)
+GET  /v1/couriers/earnings       (real ledger totals)
+GET  /v1/admin/payouts           POST /v1/admin/payouts/{id}/approve|reject
+POST /v1/admin/remittances       (manual cash remittance, admin only)
+/v1/customers   /v1/ratings      /v1/safety
 ```
 
 Delivery lifecycle:
@@ -289,8 +393,9 @@ delivery is atomic, so two riders can never win the same job.
   landmark addresses are first-class (Banex, Berger, Area 1, estate gates).
 - Roles: customer/shop, rider/courier, admin.
 - Vehicles: motorbike, car, van. Instant and scheduled delivery.
-- Upfront price with a clear breakdown and no hidden charges. The sender or
-  the receiver can pay, by card (Paystack), transfer, or cash on delivery.
+- Upfront price with a clear breakdown and no hidden charges. The sender
+  can pay by card (Paystack), transfer, or cash; the receiver pays cash on
+  delivery in v1 (no receiver account/payment link yet).
 - Money is stored as integer kobo. Balances come from an append-only ledger.
 - Prohibited items (cash, fuel, gas cylinders, weapons, illegal items) are
   refused in the booking flow and must be refused by the API too.
@@ -319,7 +424,8 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 5. ✅ Real delivery creation, rider accept, pickup/receiver codes
 6. ✅ WebSocket live tracking + photo proof (polling/REST fallback; rider
    document upload is separate and still to come)
-7. Paystack payments, cash-on-delivery ledger, commission, payouts
+7. ✅ Paystack payments, cash-on-delivery ledger, commission, payouts
+   (manual ops payout; live test needs owner Paystack test keys)
 8. Ratings, share tracking, notifications, admin tools
 9. Service worker/offline support; rider app wrapper for background location
 

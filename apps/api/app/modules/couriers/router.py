@@ -13,6 +13,7 @@ from app.modules.couriers.schemas import (
 )
 from app.modules.couriers.service import CourierService
 from app.modules.live.schemas import LocationUpdate, LocationUpdateResponse
+from app.modules.payments.paystack import PaymentError
 from app.modules.live.service import CourierLocationService, LiveError
 
 router = APIRouter(prefix="/couriers", tags=["couriers"])
@@ -73,6 +74,8 @@ async def update_availability(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Courier access required")
     try:
         return await service.update_availability(token_data.sub, data)
+    except PaymentError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 

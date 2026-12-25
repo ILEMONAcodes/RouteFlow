@@ -37,23 +37,6 @@ class DeliveryListItem(BaseModel):
     requested_at: datetime
 
 
-class PayoutRequest(BaseModel):
-    courier_id: str
-    amount_kobo: int = Field(..., gt=0)
-    reference: str
-
-
-class PayoutResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    courier_id: str
-    amount_kobo: int
-    reference: str
-    status: str
-    created_at: datetime
-
-
 class IncidentAlertListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

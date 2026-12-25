@@ -170,6 +170,7 @@ def upgrade() -> None:
         sa.Column('price_final_kobo', sa.Integer(), nullable=True),
         sa.Column('commission_kobo', sa.Integer(), nullable=True),
         sa.Column('service_fee_kobo', sa.Integer(), nullable=False),
+        sa.Column('cod_amount_kobo', sa.Integer(), nullable=False, default=0),
         sa.Column('pickup_code', sa.String(4), nullable=True),
         sa.Column('receiver_code', sa.String(4), nullable=True),
         sa.Column('pickup_code_verified_at', sa.DateTime(timezone=True), nullable=True),
@@ -211,38 +212,66 @@ def upgrade() -> None:
     op.create_table(
         'payments',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
-        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='CASCADE'), unique=True, nullable=False),
-        sa.Column('provider', sa.Enum('paystack', 'cash', name='paymentprovider'), nullable=False),
-        sa.Column('status', sa.Enum('pending', 'processing', 'success', 'failed', 'refunded', name='paymentstatus'), nullable=False, default='pending'),
+        sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='CASCADE'), nullable=True),
+        sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=True),
+        sa.Column('purpose', sa.Enum('delivery', 'remittance', name='paymentpurpose'), nullable=False, default='delivery'),
+        sa.Column('provider', sa.Enum('paystack', 'cash', 'manual', name='paymentprovider'), nullable=False),
+        sa.Column('status', sa.Enum('pending', 'processing', 'success', 'failed', 'abandoned', 'refund_pending', 'refunded', name='paymentstatus'), nullable=False, default='pending'),
+        sa.Column('method', sa.String(30), nullable=True),
+        sa.Column('email', sa.String(255), nullable=True),
         sa.Column('amount_kobo', sa.Integer(), nullable=False),
-        sa.Column('commission_kobo', sa.Integer(), nullable=False),
-        sa.Column('net_to_courier_kobo', sa.Integer(), nullable=False),
+        sa.Column('commission_kobo', sa.Integer(), nullable=False, default=0),
+        sa.Column('net_to_courier_kobo', sa.Integer(), nullable=False, default=0),
         sa.Column('reference', sa.String(100), unique=True, nullable=False),
         sa.Column('provider_reference', sa.String(100), nullable=True),
+        sa.Column('authorization_url', sa.String(500), nullable=True),
+        sa.Column('access_code', sa.String(100), nullable=True),
+        sa.Column('refund_reference', sa.String(100), nullable=True),
         sa.Column('payment_metadata', sa.JSON(), nullable=True),
         sa.Column('failure_reason', sa.Text(), nullable=True),
         sa.Column('paid_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('refunded_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
     op.create_index('ix_payments_reference', 'payments', ['reference'])
     op.create_index('ix_payments_delivery_status', 'payments', ['delivery_id', 'status'])
+    op.create_index('ix_payments_user_created', 'payments', ['user_id', 'created_at'])
 
     op.create_table(
         'ledger_entries',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='SET NULL'), nullable=True),
-        sa.Column('entry_type', sa.String(30), nullable=False),
+        sa.Column('entry_type', sa.String(40), nullable=False),
         sa.Column('amount_kobo', sa.Integer(), nullable=False),
         sa.Column('balance_after_kobo', sa.Integer(), nullable=False),
-        sa.Column('reference', sa.String(100), nullable=False),
+        sa.Column('reference', sa.String(120), unique=True, nullable=False),
         sa.Column('description', sa.Text(), nullable=False),
         sa.Column('entry_metadata', sa.JSON(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
     )
     op.create_index('ix_ledger_user_created', 'ledger_entries', ['user_id', 'created_at'])
     op.create_index('ix_ledger_delivery', 'ledger_entries', ['delivery_id'])
+
+    op.create_table(
+        'payouts',
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
+        sa.Column('courier_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
+        sa.Column('amount_kobo', sa.Integer(), nullable=False),
+        sa.Column('bank_name', sa.String(100), nullable=False),
+        sa.Column('account_number', sa.String(10), nullable=False),
+        sa.Column('account_name', sa.String(100), nullable=False),
+        sa.Column('status', sa.Enum('pending', 'paid', 'rejected', name='payoutstatus'), nullable=False, default='pending'),
+        sa.Column('reference', sa.String(120), unique=True, nullable=False),
+        sa.Column('admin_note', sa.Text(), nullable=True),
+        sa.Column('reviewed_by', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='SET NULL'), nullable=True),
+        sa.Column('reviewed_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
+        sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, default=sa.text('now()')),
+    )
+    op.create_index('ix_payouts_courier_created', 'payouts', ['courier_id', 'created_at'])
+    op.create_index('ix_payouts_status_created', 'payouts', ['status', 'created_at'])
 
     op.create_table(
         'ratings',
@@ -314,6 +343,7 @@ def downgrade() -> None:
     op.drop_table('courier_locations')
     op.drop_table('incident_alerts')
     op.drop_table('ratings')
+    op.drop_table('payouts')
     op.drop_table('ledger_entries')
     op.drop_table('payments')
     op.drop_table('delivery_events')
@@ -340,4 +370,6 @@ def downgrade() -> None:
     op.execute('DROP TYPE IF EXISTS deliveryspeed')
     op.execute('DROP TYPE IF EXISTS paymentprovider')
     op.execute('DROP TYPE IF EXISTS paymentstatus')
+    op.execute('DROP TYPE IF EXISTS paymentpurpose')
+    op.execute('DROP TYPE IF EXISTS payoutstatus')
     op.execute('DROP TYPE IF EXISTS incidentstatus')
