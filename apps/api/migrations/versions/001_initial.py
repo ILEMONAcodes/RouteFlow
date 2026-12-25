@@ -199,7 +199,7 @@ def upgrade() -> None:
         'delivery_events',
         sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, default=sa.text('uuid_generate_v4()')),
         sa.Column('delivery_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('deliveries.id', ondelete='CASCADE'), nullable=False),
-        sa.Column('event_type', sa.Enum('created', 'assigned', 'arrived_pickup', 'picked_up', 'in_transit', 'delivered', 'cancelled', 'expired', 'failed', 'pickup_code_verified', 'receiver_code_verified', name='deliveryeventtype'), nullable=False),
+        sa.Column('event_type', sa.Enum('created', 'assigned', 'released', 'arrived_pickup', 'picked_up', 'in_transit', 'delivered', 'cancelled', 'expired', 'failed', 'pickup_code_verified', 'receiver_code_verified', name='deliveryeventtype'), nullable=False),
         sa.Column('actor_role', sa.String(20), nullable=False),
         sa.Column('actor_id', postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column('event_metadata', sa.JSON(), nullable=True),

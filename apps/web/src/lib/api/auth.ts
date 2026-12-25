@@ -121,16 +121,22 @@ function serverMessage(body: unknown): string | null {
   return null;
 }
 
-interface RequestOptions {
+export interface ApiRequestOptions {
   method?: string;
   body?: unknown;
+  headers?: Record<string, string>;
   timeoutMs?: number;
   /** Retry once after a silent refresh when the access token expired. */
   retryOn401?: boolean;
 }
 
-async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, timeoutMs = 8000, retryOn401 = true } = options;
+/**
+ * Shared authenticated request helper for API clients (auth, deliveries).
+ * Attaches the in-memory access token, sends the refresh cookie, and
+ * retries once after a silent refresh when the access token expired.
+ */
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const { method = "GET", body, headers, timeoutMs = 8000, retryOn401 = true } = options;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -142,6 +148,7 @@ async function apiRequest<T>(path: string, options: RequestOptions = {}): Promis
       headers: {
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        ...headers,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,

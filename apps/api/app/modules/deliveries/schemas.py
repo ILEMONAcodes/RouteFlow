@@ -55,6 +55,9 @@ class DeliveryResponse(BaseModel):
     distance_km: float | None
     duration_min: int | None
     price_estimate_kobo: int
+    # What the customer pays in total: estimate + service fee, and the final
+    # price once delivered. The UI must never re-derive money.
+    total_kobo: int
     price_final_kobo: int | None
     commission_kobo: int | None
     service_fee_kobo: int
@@ -91,3 +94,30 @@ class CodeVerifyRequest(BaseModel):
 class DeliverRequest(BaseModel):
     receiver_code: str = Field(..., pattern=r"^\d{4}$")
     proof_photo_url: str | None = Field(None, max_length=500)
+
+
+class AvailableDeliveryResponse(BaseModel):
+    """What a rider sees before accepting.
+
+    Deliberately excludes the receiver phone, gate instruction, and both
+    codes. Full details (except codes, which riders never receive) come
+    back from accept.
+    """
+
+    id: str
+    pickup_address: str
+    dropoff_address: str
+    package_type: str
+    quantity: int
+    fragile: bool
+    vehicle_type: str
+    speed: str
+    scheduled_for: datetime | None
+    distance_km: float | None
+    duration_min: int | None
+    total_kobo: int
+    who_pays: str
+    payment_method: str
+    receiver_first_name: str
+    requested_at: datetime
+    expires_at: datetime | None

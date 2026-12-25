@@ -19,15 +19,23 @@ delivery, and cash-on-delivery records for shops.
 
 | Part | State |
 |---|---|
-| Customer PWA, rider mode, desktop dashboard | Built, with example data |
-| Backend (FastAPI) | Renamed to dispatch: deliveries, couriers, customers, quotes |
-| Frontend ↔ backend wiring | Booking + dashboard pricing call the live quote API, with labelled example-price fallback when it is offline |
+| Customer PWA, rider mode, desktop dashboard | Customer + rider flows wired to the API; desktop dashboard still example data |
+| Backend (FastAPI) | Dispatch modules: deliveries, couriers, customers, quotes, auth |
+| Frontend ↔ backend wiring | Live quotes, phone OTP auth, and real delivery creation / rider accept / pickup + receiver codes, with 5-second polling (WebSocket tracking is next) |
 | Auth | Phone OTP sign-in wired for customers/shops and riders, with onboarding and admin approval state; guests can browse and get prices, sign-in is required to request a rider |
-| Payments, live tracking | Planned (Paystack, WebSocket) |
+| Payments, photo proof, live location | Planned (Paystack/COD ledger, photo upload, WebSocket) |
 | Service worker / offline PWA | Planned |
 
-Riders and jobs in the UI are still prototype examples
-(`apps/web/src/lib/mock/dispatch.ts`), not live operations. Prices come from
+Signed-in customers book real deliveries and approved online riders accept
+real jobs; the customer screen polls the delivery every 5 seconds and the
+rider screen polls available requests. Pickup and receiver codes are only
+ever shown to the customer who booked — the API never sends them to the
+rider, who must ask for them in person. An unaccepted instant request
+stays open for the matching window (15 minutes by default), then expires;
+scheduled deliveries open to riders 60 minutes before pickup. The desktop
+dashboard, rider earnings/bookings, wallet, and recent-delivery lists are
+still labelled prototype examples (`apps/web/src/lib/mock/dispatch.ts`).
+Prices come from
 `POST /v1/pricing/quotes` when the backend is running; when it is not, the
 booking flow falls back to clearly labelled example prices. The rates behind
 the quote endpoint are placeholder examples matching the prototype — the
@@ -62,19 +70,25 @@ python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
 
 - **Customer flow** (`/`): onboarding, home with Instant and Schedule
   delivery cards, 3-step booking (route + vehicle → parcel details → price
-  summary), finding rider, rider assigned, live tracking with receiver
-  code, delivered screen with proof, receipt, and rating.
-- **Rider mode** (switch on the home screen): Available Requests with
-  Accept/Reject, active job with pickup and receiver codes, earnings,
-  bookings, and profile.
-- **Desktop dashboard** (`/dashboard`): jobs queue with needs-attention
-  filters, live Abuja map, job detail timeline, create-delivery drawer with
-  live pricing, riders list, and Wallet & COD view.
+  summary), real delivery creation, finding-rider and tracking screens that
+  poll the API, pickup/receiver codes, delivered receipt. Rating saving and
+  photo proof are not wired yet and say so in the UI.
+- **Rider mode** (switch on the home screen): approved online riders poll
+  real Available Requests (Accept is atomic; Reject just hides the request
+  on that phone), then arrive → pickup code → on my way → receiver code.
+  Dropping a job before pickup releases it to other riders. Guest and
+  unapproved riders see labelled example requests; earnings and bookings
+  are still examples.
+- **Desktop dashboard** (`/dashboard`): example jobs queue with
+  needs-attention filters, Abuja map, job detail timeline, create-delivery
+  drawer with live pricing, riders list, and Wallet & COD view. Dashboard
+  jobs are not wired to the API yet.
 
 Every delivery has landmark-friendly pickup and drop-off, package type and
 quantity, receiver name and phone, a gate/estate instruction, vehicle type,
-an upfront price breakdown, a pickup code, a receiver code, and photo proof.
-The receiver code is shared only when the parcel arrives.
+an upfront price breakdown, a pickup code, and a receiver code. Photo proof
+joins in the next phase. The receiver code is shared only when the parcel
+arrives.
 
 ## Stack
 
@@ -101,7 +115,7 @@ RouteFlow/
         app/              / customer + rider PWA, /dashboard
         features/dispatch/  DispatchApp (customer/rider), Dashboard
         components/       Logo, AbujaMap
-        lib/              money (kobo), api (quote + auth clients), mock prototype data
+        lib/              money (kobo), api (quote + auth + delivery clients), mock prototype data
       public/             manifest, PWA icons, Abuja hero image
   docker-compose.yml
   AGENTS.md               product, design, and engineering rules
@@ -162,6 +176,49 @@ poetry run alembic upgrade head
 > before running `alembic upgrade head`; do not upgrade an old local
 > database in place.
 
+## Test a real delivery locally (two browsers)
+
+You need the full stack running (Docker above, or Postgres + Redis + API +
+web). The database must be on the current initial migration; if your local
+database predates it, recreate it first (`docker-compose down -v`, then
+`docker-compose up --build`). Use two different phone numbers — one account
+cannot be both customer and rider. In development the OTP code prints in
+the API console (`docker-compose logs -f api`).
+
+1. **Rider browser** (or a private window): open http://localhost:3000,
+   choose “I am a rider”, sign in with the rider phone number, and finish
+   licence/vehicle onboarding. The account will say it is waiting for
+   approval.
+2. Approve that rider for local testing only (refuses to run in
+   production; production approval stays with the admin API until the
+   admin dashboard and document upload exist):
+
+   ```bash
+   cd apps/api
+   python -m scripts.dev_approve_courier --phone 08035550142
+   ```
+
+   With Docker, run it inside the API container instead:
+   `docker-compose exec api python -m scripts.dev_approve_courier --phone 08035550142`
+3. Back in the rider browser, refresh and tap **Go online** (allow
+   location, or it will refuse). You should see “No requests right now”.
+4. **Customer browser**: sign in with the other phone number, book an
+   instant delivery (for example Wuse Market → Gwarimpa Estate gate, bike),
+   and tap **Request rider**. The finding screen is live — no fake rider.
+5. The request appears in the rider browser within a few seconds. Tap
+   **Accept**. The customer screen now shows the rider name/plate and the
+   pickup + receiver codes. The rider never sees the codes in the app.
+6. Rider: **I have arrived**, then enter the pickup code from the customer
+   screen, then **I am on my way**. Customer timeline updates by polling.
+7. Rider: enter the receiver code from the customer screen and tap
+   **Complete delivery**. The customer sees the delivered receipt with the
+   server total.
+
+Things worth trying: wrong codes (attempts are limited when Redis is
+running), rider dropping the job before pickup (it returns to available
+requests), customer cancelling while finding a rider, and booking with the
+API stopped (plain error with retry, never a fake booking).
+
 ## API
 
 Prefix `/v1`. Main route groups:
@@ -170,6 +227,7 @@ Prefix `/v1`. Main route groups:
 POST /v1/auth/otp/request        POST /v1/auth/otp/verify
 POST /v1/pricing/quotes
 POST /v1/deliveries              GET  /v1/deliveries/{id}
+GET  /v1/deliveries/available    GET  /v1/deliveries/mine/active
 POST /v1/deliveries/{id}/accept  POST /v1/deliveries/{id}/arrive
 POST /v1/deliveries/{id}/pickup  POST /v1/deliveries/{id}/in-transit
 POST /v1/deliveries/{id}/complete POST /v1/deliveries/{id}/cancel
@@ -217,9 +275,9 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 
 1. ✅ Dispatch PWA, rider mode, desktop dashboard (example data)
 2. ✅ Repo cleanup and backend rename to dispatch
-3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon, delivery creation
+3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon
 4. ✅ Phone OTP auth, shop/rider onboarding, admin approval state (document photo upload and admin dashboard still to come)
-5. Matching, delivery lifecycle, codes, photo proof, WebSocket tracking
+5. 🚧 Real delivery creation, rider accept, pickup/receiver codes, polling tracking; still to do — photo proof, WebSocket live location, notifications
 6. Paystack payments, cash-on-delivery ledger, commission, payouts
 7. Ratings, share tracking, notifications, admin tools
 8. Service worker/offline support; rider app wrapper for background location

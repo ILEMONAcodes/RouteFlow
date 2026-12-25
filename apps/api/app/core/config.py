@@ -44,7 +44,11 @@ class Settings(BaseSettings):
     matching_expanded_radius_km: float = 5.0
     matching_max_radius_km: float = 8.0
     matching_request_timeout_seconds: int = 20
-    matching_delivery_expiry_minutes: int = 3
+    # How long an unaccepted request stays open for riders. Scheduled
+    # deliveries get this window after their pickup time.
+    matching_delivery_expiry_minutes: int = 15
+    # Scheduled deliveries appear to riders this many minutes before pickup.
+    matching_scheduled_lead_minutes: int = 60
 
 
     commission_percentage: float = 0.20

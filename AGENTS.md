@@ -71,15 +71,21 @@ Before real riders use it, the rider app must be wrapped with Capacitor
 (with a background location plugin) or built natively. A service worker for
 offline PWA support is a planned step, not yet added.
 
-**Prototype data:** the UI uses clearly named mock data in
-`apps/web/src/lib/mock/` with realistic Abuja examples. Booking prices come
-from `POST /v1/pricing/quotes` when the API is running and fall back to
-labelled example prices when it is not. Phone OTP auth is wired (customer
-and rider onboarding, pending-approval state; document photo upload not
-built yet, so never fake an upload). Guests may browse and price a
-delivery; requesting a rider requires sign-in. The default rates behind the quote
-endpoint are placeholder examples, not real rates, until the owner sets
-`price_rules`. Do not present mock figures as real business stats.
+**Prototype data:** clearly named mock data in `apps/web/src/lib/mock/`
+with realistic Abuja examples still powers the desktop dashboard, rider
+earnings/bookings, wallet, and recent-delivery lists — label it as examples
+wherever it shows. Booking prices come from `POST /v1/pricing/quotes` when
+the API is running and fall back to labelled example prices when it is not.
+Phone OTP auth is wired (customer and rider onboarding, pending-approval
+state; document photo upload not built yet, so never fake an upload).
+Delivery creation, rider accept, and pickup/receiver codes are wired end
+to end with 5-second polling (WebSocket live location and photo proof are
+next; never fake a booking, a rider, or a photo when the API is offline).
+Codes are shown only to the customer who booked; the API never sends them
+to the rider. Guests may browse and price a delivery; requesting a rider
+requires sign-in. The default rates behind the quote endpoint are
+placeholder examples, not real rates, until the owner sets `price_rules`.
+Do not present mock figures as real business stats.
 
 ## 4. Structure
 
@@ -95,7 +101,7 @@ apps/
     app/           / (customer + rider PWA), /dashboard
     features/      dispatch (DispatchApp, Dashboard)
     components/    Logo, AbujaMap
-    lib/           money, api/ (quote + auth clients), mock/
+    lib/           money, api/ (quote + auth + delivery clients), mock/
 ```
 
 Backend code calls the rider a `courier` for clarity; UI copy says rider.
@@ -136,7 +142,14 @@ assigned | picked_up | in_transit -> failed (receiver unreachable, etc.)
 - `POST` requests that create deliveries or payments require an
   `Idempotency-Key`.
 - Pickup requires the pickup code; completion requires the receiver code
-  and a delivery photo. Codes are single-use and rate-limited.
+  (and a delivery photo once photo upload exists). Codes are shown only to
+  the customer, compared in constant time, and wrong-code attempts are
+  limited via Redis when it is available.
+- Matching only notifies; an unaccepted request stays open for the matching
+  window (default 15 minutes; scheduled deliveries open to riders 60
+  minutes before pickup and expire after it), then lazily expires on read.
+  A rider dropping a job before pickup releases it back to requested;
+  customer cancel cancels. Idempotency keys are scoped per customer.
 
 **Service area:** an FCT polygon in PostGIS. Pickup and drop-off must both
 be inside it, checked on the server. Outside it, show: "We only operate
@@ -167,6 +180,7 @@ Prefix `/v1`. Errors use one shape: `{ "code": "", "message": "", "details": {} 
 POST /auth/otp/request        POST /auth/otp/verify       POST /auth/refresh
 GET  /places/search           POST /quotes
 POST /deliveries              GET  /deliveries/{id}       POST /deliveries/{id}/cancel
+GET  /deliveries/available    GET  /deliveries/mine/active
 POST /deliveries/{id}/accept  POST /deliveries/{id}/arrive
 POST /deliveries/{id}/pickup  POST /deliveries/{id}/in-transit
 POST /deliveries/{id}/complete POST /deliveries/{id}/fail
