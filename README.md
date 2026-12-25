@@ -1,22 +1,42 @@
-# RouteFlow Abuja
+<p align="center">
+  <img src="apps/web/public/icon-512.svg" alt="RouteFlow logo" width="96" />
+</p>
 
-Dispatch (package delivery) for Abuja (FCT) only — for businesses, shops, and
-customers who need a parcel moved across the city reliably. Built with a
-FastAPI backend and a Next.js frontend.
+<h1 align="center">RouteFlow Abuja</h1>
 
-RouteFlow is **not** ride-hailing. It carries parcels, not passengers:
-instant and scheduled delivery by motorbike, car, or van, with live tracking,
-a receiver code, photo proof of delivery, and cash-on-delivery records for
-shops.
+<p align="center">
+  Dispatch (package delivery) for Abuja (FCT) — for businesses, shops, and
+  customers who need a parcel moved across the city reliably.
+</p>
 
-## What works today (phase 1)
+<p align="center">
+  <img src="apps/web/public/images/abuja-hero.webp" alt="A RouteFlow rider handing a parcel to a customer in Abuja, with Aso Rock behind them" width="720" />
+</p>
 
-The web app is a customer-friendly PWA prototype with example data, built to
-the approved design:
+RouteFlow carries parcels, not passengers. It is **not** ride-hailing.
+Instant and scheduled delivery by motorbike, car, or van, with an upfront
+price, live tracking, a pickup code, a receiver code, photo proof of
+delivery, and cash-on-delivery records for shops.
 
-- **Customer flow** (`/`): onboarding with Abuja hero, home with Instant and
-  Schedule delivery cards, 3-step booking (route + vehicle → parcel details →
-  price summary), finding rider, rider assigned, live tracking with receiver
+## Status
+
+| Part | State |
+|---|---|
+| Customer PWA, rider mode, desktop dashboard | Built, with example data |
+| Backend (FastAPI) | Renamed to dispatch: deliveries, couriers, customers, quotes |
+| Frontend ↔ backend wiring | Not yet — next phase |
+| Auth, payments, live tracking | Planned (phone OTP, Paystack, WebSocket) |
+| Service worker / offline PWA | Planned |
+
+Prices, riders, and jobs in the UI are prototype examples
+(`apps/web/src/lib/mock/dispatch.ts`), not real rates or live operations.
+The map is a stylized SVG until a maps provider is wired in.
+
+## What the app does
+
+- **Customer flow** (`/`): onboarding, home with Instant and Schedule
+  delivery cards, 3-step booking (route + vehicle → parcel details → price
+  summary), finding rider, rider assigned, live tracking with receiver
   code, delivered screen with proof, receipt, and rating.
 - **Rider mode** (switch on the home screen): Available Requests with
   Accept/Reject, active job with pickup and receiver codes, earnings,
@@ -25,43 +45,43 @@ the approved design:
   filters, live Abuja map, job detail timeline, create-delivery drawer with
   live pricing, riders list, and Wallet & COD view.
 
-Prices, riders, and jobs in the UI are prototype examples
-(`apps/web/src/lib/mock/dispatch.ts`). No backend calls are made yet and the
-map is a stylized SVG. The FastAPI backend in `apps/api` has been renamed to
-dispatch (deliveries, couriers, customers, quotes) but is not wired to the UI
-yet. There is no service worker yet.
-
-The initial Alembic migration was rewritten for the dispatch schema while
-the product is pre-launch. Existing local databases must be recreated before
-running `alembic upgrade head`; do not upgrade an old local database in place.
+Every delivery has landmark-friendly pickup and drop-off, package type and
+quantity, receiver name and phone, a gate/estate instruction, vehicle type,
+an upfront price breakdown, a pickup code, a receiver code, and photo proof.
+The receiver code is shared only when the parcel arrives.
 
 ## Stack
 
-- **Backend**: Python 3.12+, FastAPI, SQLAlchemy 2 (async), PostgreSQL with
-  PostGIS, Redis, ARQ
-- **Frontend**: Next.js 14 App Router, TypeScript, Tailwind CSS, Phosphor icons
-- **Services**: Termii (SMS OTP), Paystack (payments), maps and routing provider,
-  S3-compatible storage
+- **Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 (async),
+  Alembic, PostgreSQL with PostGIS, Redis, ARQ
+- **Frontend:** Next.js 14 App Router, TypeScript, Tailwind CSS, Phosphor icons
+- **Services (planned, behind interfaces):** Termii SMS OTP, Paystack
+  payments, maps/routing provider, S3-compatible storage
 
 ## Structure
 
 ```
-apps/
-  api/
-    app/
-      core/       # config, security, db, redis
-      models/     # user, courier, delivery, pricing, payment, rating, safety
-      modules/    # auth, customers, couriers, deliveries, pricing,
-                  # payments, ratings, safety, admin
-    migrations/   # Alembic; initial migration is the dispatch schema
-  web/
-    src/
-      app/            # / customer+rider PWA, /dashboard
-      features/dispatch/  # DispatchApp (customer/rider), Dashboard
-      components/     # Logo (Logo A), AbujaMap
-      lib/            # money (kobo), mock prototype data
-    public/       # manifest, PWA icons, Abuja hero image
+RouteFlow/
+  apps/
+    api/                  FastAPI backend
+      app/
+        core/             config, security, db, redis
+        models/           user, courier, delivery, pricing, payment, rating, safety
+        modules/          auth, customers, couriers, deliveries, pricing,
+                          payments, ratings, safety, admin
+      migrations/         Alembic — initial migration is the dispatch schema
+    web/                  Next.js frontend
+      src/
+        app/              / customer + rider PWA, /dashboard
+        features/dispatch/  DispatchApp (customer/rider), Dashboard
+        components/       Logo, AbujaMap
+        lib/              money (kobo), mock prototype data
+      public/             manifest, PWA icons, Abuja hero image
+  docker-compose.yml
+  AGENTS.md               product, design, and engineering rules
 ```
+
+Backend code calls the rider a `courier` for clarity; the UI says rider.
 
 ## Run the web app
 
@@ -70,7 +90,7 @@ npm install          # from the repo root (workspaces)
 npm run dev:web      # http://localhost:3000
 ```
 
-Then open `/` for the customer/rider PWA and `/dashboard` for the desktop
+Open `/` for the customer/rider PWA and `/dashboard` for the desktop
 dispatch dashboard. On a phone-sized screen the PWA fills the screen; on
 desktop it shows in a phone frame beside a short intro.
 
@@ -104,6 +124,35 @@ poetry run uvicorn app.main:app --reload
 poetry run alembic upgrade head
 ```
 
+> The initial Alembic migration was rewritten for the dispatch schema while
+> the product is pre-launch. Existing local databases must be recreated
+> before running `alembic upgrade head`; do not upgrade an old local
+> database in place.
+
+## API
+
+Prefix `/v1`. Main route groups:
+
+```
+POST /v1/auth/otp/request        POST /v1/auth/otp/verify
+POST /v1/pricing/quotes
+POST /v1/deliveries              GET  /v1/deliveries/{id}
+POST /v1/deliveries/{id}/accept  POST /v1/deliveries/{id}/arrive
+POST /v1/deliveries/{id}/pickup  POST /v1/deliveries/{id}/in-transit
+POST /v1/deliveries/{id}/complete POST /v1/deliveries/{id}/cancel
+/v1/customers   /v1/couriers   /v1/payments   /v1/ratings
+/v1/safety      /v1/admin/*
+```
+
+Delivery lifecycle:
+
+```
+requested -> assigned -> picked_up -> in_transit -> delivered
+```
+
+with `cancelled`, `expired`, and `failed` as the other endings. Accepting a
+delivery is atomic, so two riders can never win the same job.
+
 ## Product rules (v1)
 
 - Abuja (FCT) only. Pickup and drop-off must both be inside the FCT;
@@ -112,39 +161,49 @@ poetry run alembic upgrade head
 - Vehicles: motorbike, car, van. Instant and scheduled delivery.
 - Upfront price with a clear breakdown and no hidden charges. The sender or
   the receiver can pay, by card (Paystack), transfer, or cash on delivery.
-- Every delivery has a pickup code, a receiver code, and photo proof.
-  The receiver code is shared only when the parcel arrives.
 - Money is stored as integer kobo. Balances come from an append-only ledger.
 - Prohibited items (cash, fuel, gas cylinders, weapons, illegal items) are
   refused in the booking flow and must be refused by the API too.
+- Not in v1: carrying passengers, pooling, surge pricing, deliveries
+  outside the FCT.
 
-## Design system
+## Design
 
 Deep teal `#006B74`, pale mint `#D7ECEC`, soft grey-mint inputs `#EEF3F3`,
-cream `#FFF3D6` for in-progress/needs-attention, white surfaces, Figtree,
-tabular numbers for prices and times. Logo A: an R formed by a route ending
-in a location pin, with a mint parcel in the counter
-(`apps/web/src/components/Logo.tsx`). Touch targets at least 48px, primary
-buttons 56px, bottom sheet on mobile, side panel and dashboard on desktop.
-Motion is purposeful (sheet morph, route draw, gliding rider, price count-up,
-timeline fill) and respects `prefers-reduced-motion`.
+cream `#FFF3D6` for in-progress and needs-attention, white surfaces, Figtree,
+tabular numbers for prices and times. The logo is an R formed by a route
+ending in a location pin, with a mint parcel in the counter
+(`apps/web/src/components/Logo.tsx`). Touch targets are at least 48px,
+primary buttons 56px, bottom sheet on mobile, side panel and dashboard on
+desktop. Motion is purposeful (sheet morph, route draw, gliding rider,
+price count-up, timeline fill) and respects `prefers-reduced-motion`.
+Plain, customer-friendly copy throughout: "Where is it going?",
+"Who will pay?", "See price".
 
-## Next phase
+## Roadmap
 
-Wire the UI to the backend: real quote rates set by the owner, phone OTP
-auth, courier matching and availability, Paystack payments and COD ledger,
-WebSocket live tracking, photo proof upload, and a service worker for offline
-PWA support. Rider background location will need a Capacitor/native wrapper
-before real riders rely on it.
+1. ✅ Dispatch PWA, rider mode, desktop dashboard (example data)
+2. ✅ Repo cleanup and backend rename to dispatch
+3. Wire the UI to the backend: real quote rates, FCT boundary check
+4. Phone OTP auth, shop/rider onboarding, admin approval
+5. Matching, delivery lifecycle, codes, photo proof, WebSocket tracking
+6. Paystack payments, cash-on-delivery ledger, commission, payouts
+7. Ratings, share tracking, notifications, admin tools
+8. Service worker/offline support; rider app wrapper for background location
 
-## Legal
+A browser cannot reliably send location while the screen is off, so before
+real riders rely on it, the rider app needs a Capacitor/native wrapper with
+background location.
+
+## Before public launch
 
 - Confirm current FCT requirements for dispatch/courier operators and rider
-  documents (licence, vehicle papers, insurance) before public launch; store
-  each document with an expiry date.
+  documents (licence, vehicle papers, insurance) with the relevant
+  authorities; store each document with an expiry date. A rider goes online
+  only when approved and no document is expired.
 - Nigeria Data Protection Act 2023: consent, privacy notice, limited
   retention, account deletion.
 
 ## License
 
-Private - RouteFlow Abuja Technologies
+Private — RouteFlow Abuja Technologies
