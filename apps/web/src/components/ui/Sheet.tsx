@@ -17,10 +17,9 @@ export interface SheetProps {
 }
 
 export const Sheet = forwardRef<HTMLDivElement, SheetProps>(
-  ({ isOpen, onClose, children, title, subtitle, className, snapPoints = ["25%", "50%", "75%", "100%"], defaultSnap = 1 }, ref) => {
-    if (!isOpen) return null;
-
+  ({ isOpen, onClose, children, title, subtitle, className }, ref) => {
     useEffect(() => {
+      if (!isOpen) return;
       const handleEscape = (e: KeyboardEvent) => {
         if (e.key === "Escape") onClose();
       };
@@ -30,7 +29,9 @@ export const Sheet = forwardRef<HTMLDivElement, SheetProps>(
         document.removeEventListener("keydown", handleEscape);
         document.body.style.overflow = "";
       };
-    }, [onClose]);
+    }, [isOpen, onClose]);
+
+    if (!isOpen) return null;
 
     const content = (
       <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-labelledby={title ? "sheet-title" : undefined}>
