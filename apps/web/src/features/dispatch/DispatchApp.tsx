@@ -52,6 +52,24 @@ import {
   type CourierProfile,
 } from "@/lib/api/auth";
 import {
+  acceptDelivery,
+  arriveAtPickup,
+  cancelDelivery,
+  completeDelivery,
+  createDelivery,
+  failDelivery,
+  getDelivery,
+  getMyActiveDelivery,
+  listAvailableDeliveries,
+  packageForItem,
+  packageLabel,
+  pickupDelivery,
+  startTransit,
+  DeliveryApiError,
+  type AvailableDelivery,
+  type Delivery,
+} from "@/lib/api/deliveries";
+import {
   ITEM_TYPES,
   LANDMARKS,
   PROHIBITED_NOTE,
@@ -59,6 +77,7 @@ import {
   RIDER,
   RIDER_REQUESTS,
   VEHICLES,
+  resolveArea,
   type PaymentType,
   type RiderRequest,
   type VehicleType,
@@ -74,7 +93,8 @@ type Stage =
   | "finding"
   | "assigned"
   | "tracking"
-  | "delivered";
+  | "delivered"
+  | "ended";
 type Tab = "home" | "deliveries" | "wallet" | "account";
 type RiderTab = "requests" | "earnings" | "bookings" | "profile";
 
@@ -89,7 +109,7 @@ const ONBOARDING = [
   },
   {
     title: "Proof it arrived safely",
-    body: "The receiver confirms with a code, and you get a photo and receipt for every delivery.",
+    body: "The receiver confirms with a code, and you get a receipt for every delivery. Photo proof is coming next.",
   },
 ];
 
@@ -204,6 +224,97 @@ function Timeline({ progress }: { progress: number }) {
   );
 }
 
+function stageForDelivery(delivery: Delivery): Stage {
+  switch (delivery.status) {
+    case "requested":
+      return "finding";
+    case "assigned":
+      return "assigned";
+    case "picked_up":
+    case "in_transit":
+      return "tracking";
+    case "delivered":
+      return "delivered";
+    default:
+      return "ended";
+  }
+}
+
+function progressForDelivery(delivery: Delivery | null): number {
+  switch (delivery?.status) {
+    case "assigned":
+      return 0.05;
+    case "picked_up":
+      return 0.35;
+    case "in_transit":
+      return 0.65;
+    case "delivered":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function initialsOf(name: string): string {
+  return name
+    .split(" ")
+    .map((part) => part[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("")
+    .toUpperCase() || "RF";
+}
+
+/**
+ * Convert the schedule chips (Today/Tomorrow/Saturday + a time label) to an
+ * ISO datetime. Times are Africa/Lagos wall time (UTC+1, no daylight
+ * saving). Returns null when the chosen slot is already in the past.
+ */
+function scheduledForIso(day: string, timeLabel: string): string | null {
+  const match = timeLabel.match(/^(\d{1,2}):(\d{2})\s*(am|pm)$/i);
+  if (!match) return null;
+  let hour = Number(match[1]) % 12;
+  if (match[3].toLowerCase() === "pm") hour += 12;
+  const minute = Number(match[2]);
+
+  // Current date in Lagos, regardless of the device timezone.
+  const lagosNow = new Date(Date.now() + 60 * 60 * 1000);
+  const base = new Date(
+    Date.UTC(lagosNow.getUTCFullYear(), lagosNow.getUTCMonth(), lagosNow.getUTCDate())
+  );
+  let addDays = 0;
+  if (day === "Tomorrow") addDays = 1;
+  if (day === "Saturday") {
+    addDays = (6 - base.getUTCDay() + 7) % 7;
+  }
+  const lagosWall = Date.UTC(
+    base.getUTCFullYear(),
+    base.getUTCMonth(),
+    base.getUTCDate() + addDays,
+    hour,
+    minute
+  );
+  const utcMs = lagosWall - 60 * 60 * 1000;
+  if (utcMs <= Date.now()) {
+    // A Saturday slot earlier today means next Saturday; Today/Tomorrow
+    // slots in the past are a user error the caller reports.
+    if (day === "Saturday") return new Date(utcMs + 7 * 24 * 60 * 60 * 1000).toISOString();
+    return null;
+  }
+  return new Date(utcMs).toISOString();
+}
+
+function formatLagosDateTime(iso: string): string {
+  return new Intl.DateTimeFormat("en-NG", {
+    timeZone: "Africa/Lagos",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(iso));
+}
+
 export default function DispatchApp() {
   const [mode, setMode] = useState<"customer" | "rider">("customer");
   const [stage, setStage] = useState<Stage>("onboarding");
@@ -230,12 +341,35 @@ export default function DispatchApp() {
   const [photoName, setPhotoName] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const [progress, setProgress] = useState(0);
   const [rating, setRating] = useState(0);
+
+  const [activeDelivery, setActiveDelivery] = useState<Delivery | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   const [user, setUser] = useState<AuthUser | null>(null);
   const [courierProfile, setCourierProfile] = useState<CourierProfile | null>(null);
   const [authOpen, setAuthOpen] = useState<{ role: AuthRole; returnTo: Stage | "rider" } | null>(null);
+
+  // If the signed-in customer already has a delivery running, put them
+  // straight back on its tracking screen.
+  const resumeActiveDelivery = async (): Promise<boolean> => {
+    try {
+      const active = await getMyActiveDelivery();
+      if (!active) return false;
+      setActiveDelivery(active);
+      setPickup(active.pickup_address);
+      setDropoff(active.dropoff_address);
+      setReceiver(active.receiver_name);
+      setStage(stageForDelivery(active));
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // Restore the session from the httpOnly refresh cookie. Signed-out and
   // API-offline both land in guest browsing; nothing blocks on this.
@@ -251,6 +385,8 @@ export default function DispatchApp() {
         if (me.role === "courier") {
           setCourierProfile(await getCourierProfile().catch(() => null));
           if (!cancelled) setMode("rider");
+        } else if (me.role === "customer") {
+          await resumeActiveDelivery();
         }
       } catch {
         // Guest browsing still works when the API is unreachable.
@@ -259,6 +395,7 @@ export default function DispatchApp() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const openAuth = (role: AuthRole, returnTo: Stage | "rider") =>
@@ -279,18 +416,26 @@ export default function DispatchApp() {
       return;
     }
     setMode("customer");
-    if (returnTo === "summary") {
-      setStage("summary");
-      setToast("You are signed in. Check the details and request your rider.");
-    } else {
-      setStage("home");
-      setTab("home");
-      setToast(`Welcome${signedIn.full_name ? `, ${signedIn.full_name}` : ""}.`);
-    }
+    void resumeActiveDelivery().then((resumed) => {
+      if (resumed) {
+        setToast("Welcome back. Here is your delivery in progress.");
+        return;
+      }
+      if (returnTo === "summary") {
+        setStage("summary");
+        setToast("You are signed in. Check the details and request your rider.");
+      } else {
+        setStage("home");
+        setTab("home");
+        setToast(`Welcome${signedIn.full_name ? `, ${signedIn.full_name}` : ""}.`);
+      }
+    });
   };
 
   const handleSignOut = async () => {
     await logout();
+    setActiveDelivery(null);
+    idempotencyKeyRef.current = null;
     setUser(null);
     setCourierProfile(null);
     setMode("customer");
@@ -326,31 +471,51 @@ export default function DispatchApp() {
     return () => clearTimeout(id);
   }, [toast]);
 
+  // Poll the real delivery every 5 seconds while it is active. There is
+  // no WebSocket yet; repeated failures back off and say so plainly.
+  const activeDeliveryId = activeDelivery?.id;
+  const activeDeliveryStatus = activeDelivery?.status;
   useEffect(() => {
-    if (stage !== "finding") return;
-    const id = setTimeout(() => setStage("assigned"), 3400);
-    return () => clearTimeout(id);
-  }, [stage]);
-
-  useEffect(() => {
-    if (stage !== "tracking") return;
-    const id = setInterval(() => {
-      setProgress((p) => {
-        const next = p + 0.008;
-        if (next >= 1) {
-          clearInterval(id);
-          setTimeout(() => setStage("delivered"), 650);
-          return 1;
+    if (!activeDeliveryId || mode !== "customer") return;
+    if (!["finding", "assigned", "tracking"].includes(stage)) return;
+    if (
+      !activeDeliveryStatus ||
+      ["delivered", "cancelled", "expired", "failed"].includes(activeDeliveryStatus)
+    )
+      return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let errors = 0;
+    const poll = async () => {
+      try {
+        const fresh = await getDelivery(activeDeliveryId);
+        if (cancelled) return;
+        errors = 0;
+        setPollError("");
+        setActiveDelivery(fresh);
+        setStage(stageForDelivery(fresh));
+        if (["requested", "assigned", "picked_up", "in_transit"].includes(fresh.status)) {
+          timer = setTimeout(poll, 5000);
         }
-        return next;
-      });
-    }, 140);
-    return () => clearInterval(id);
-  }, [stage]);
+      } catch {
+        if (cancelled) return;
+        errors += 1;
+        setPollError("Connection problem. We are still trying to update your delivery.");
+        timer = setTimeout(poll, Math.min(30000, 5000 * 2 ** errors));
+      }
+    };
+    timer = setTimeout(poll, 5000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeDeliveryId, activeDeliveryStatus, stage, mode]);
 
   const startBooking = (isScheduled: boolean) => {
     setScheduled(isScheduled);
     setRouteError("");
+    setCreateError("");
+    idempotencyKeyRef.current = null;
     setStage("booking");
   };
 
@@ -375,7 +540,7 @@ export default function DispatchApp() {
     if (Object.keys(next).length === 0) setStage("summary");
   };
 
-  const requestRider = () => {
+  const requestRider = async () => {
     if (!user) {
       // Booking details stay in state; sign-in returns to this summary.
       openAuth("customer", "summary");
@@ -385,9 +550,103 @@ export default function DispatchApp() {
       setToast("You are signed in as a rider. Sign out first to book as a customer.");
       return;
     }
-    setProgress(0);
-    setRating(0);
-    setStage("finding");
+    if (creating) return;
+
+    const pickupArea = resolveArea(pickup);
+    const dropoffArea = resolveArea(dropoff);
+    if (!pickupArea || !dropoffArea) {
+      setCreateError(
+        "We could not place one of those addresses yet. Use a known Abuja area or landmark, for example Wuse Market or Banex Plaza, Wuse 2."
+      );
+      return;
+    }
+    let scheduledFor: string | undefined;
+    if (scheduled) {
+      const iso = scheduledForIso(scheduleDay, scheduleTime);
+      if (!iso) {
+        setCreateError("That pickup time has already passed. Choose a later time.");
+        return;
+      }
+      scheduledFor = iso;
+    }
+
+    // One key per booking attempt, reused on retry so a lost response
+    // cannot create two deliveries.
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `booking-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    setCreating(true);
+    setCreateError("");
+    try {
+      const pkg = packageForItem(item);
+      const delivery = await createDelivery(
+        {
+          pickup_lat: pickupArea.lat,
+          pickup_lng: pickupArea.lng,
+          pickup_address: pickup.trim(),
+          dropoff_lat: dropoffArea.lat,
+          dropoff_lng: dropoffArea.lng,
+          dropoff_address: dropoff.trim(),
+          vehicle_type: vehicle,
+          speed: scheduled ? "scheduled" : "standard",
+          ...(scheduledFor ? { scheduled_for: scheduledFor } : {}),
+          package_type: pkg.package_type,
+          quantity,
+          fragile: pkg.fragile,
+          receiver_name: receiver.trim(),
+          receiver_phone: receiverPhone.trim(),
+          ...(gate.trim() ? { gate_instruction: gate.trim() } : {}),
+          who_pays: whoPays === "me" ? "sender" : "receiver",
+          payment_method: payment === "cod" ? "cash_on_delivery" : payment,
+        },
+        idempotencyKeyRef.current
+      );
+      setActiveDelivery(delivery);
+      setRating(0);
+      setPollError("");
+      setStage(stageForDelivery(delivery));
+    } catch (error) {
+      // Already-active means an earlier attempt did land; resume it
+      // instead of showing a dead end.
+      if (error instanceof DeliveryApiError && error.kind === "conflict") {
+        const resumed = await resumeActiveDelivery();
+        if (resumed) {
+          setToast("You already have a delivery in progress. Here it is.");
+          return;
+        }
+      }
+      setCreateError(
+        error instanceof Error
+          ? error.message
+          : "We could not book your rider. Check your network and try again."
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const cancelActiveDelivery = async () => {
+    if (!activeDelivery || cancelling) return;
+    setCancelling(true);
+    try {
+      const updated = await cancelDelivery(activeDelivery.id, "Customer cancelled in the app");
+      setActiveDelivery(updated);
+      idempotencyKeyRef.current = null;
+      setStage(stageForDelivery(updated));
+      setToast("Delivery cancelled. You have not been charged in the app.");
+    } catch (error) {
+      setToast(
+        error instanceof Error
+          ? error.message
+          : "We could not cancel just now. Try again in a moment."
+      );
+    } finally {
+      setCancelling(false);
+    }
   };
 
   const vehicleIcon = (id: VehicleType, size = 34) =>
@@ -399,7 +658,7 @@ export default function DispatchApp() {
       <Truck size={size} weight="regular" aria-hidden />
     );
 
-  const etaMins = Math.max(2, Math.round((1 - progress) * quote.etaMins[1]));
+  const etaMins = activeDelivery?.duration_min ?? quote.etaMins[1];
 
   return (
     <div className="min-h-dvh bg-teal-soft lg:flex lg:items-center lg:justify-center lg:gap-14 lg:p-8">
@@ -411,9 +670,9 @@ export default function DispatchApp() {
         </h1>
         <p className="mt-4 text-base leading-relaxed text-muted-light">
           Book a rider in a few taps, see the price first, and follow your parcel
-          from pickup to proof of delivery. Sign-in and prices connect to
-          the API when it is running; jobs shown are examples until matching
-          is wired in.
+          from pickup to the receiver code. Sign-in, prices, and deliveries
+          connect to the API when it is running; the desktop dashboard and
+          earnings figures are still examples.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
           <button
@@ -444,7 +703,7 @@ export default function DispatchApp() {
         <ul className="mt-10 space-y-3 text-sm text-muted-light">
           {[
             "Instant and scheduled delivery, bike, car, or van",
-            "Receiver code and photo proof on every delivery",
+            "Pickup and receiver codes on every delivery",
             "Card, transfer, or cash on delivery",
           ].map((line) => (
             <li key={line} className="flex items-start gap-2.5">
@@ -570,12 +829,20 @@ export default function DispatchApp() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        aria-label="Notifications, 1 unread"
-                        onClick={() => setToast("Your rider Musa is on the way to Gwarimpa.")}
+                        aria-label="Notifications"
+                        onClick={() =>
+                          setToast(
+                            activeDelivery
+                              ? "Your delivery status updates on the tracking screen every few seconds."
+                              : "No new updates. Book a delivery and updates will show here."
+                          )
+                        }
                         className="relative flex h-12 w-12 items-center justify-center rounded-full bg-teal-input transition hover:bg-teal-mint active:scale-95"
                       >
                         <Bell size={22} aria-hidden />
-                        <span aria-hidden className="absolute right-3 top-3 h-2.5 w-2.5 rounded-full bg-danger-light ring-2 ring-white" />
+                        {activeDelivery && (
+                          <span aria-hidden className="absolute right-3 top-3 h-2.5 w-2.5 rounded-full bg-danger-light ring-2 ring-white" />
+                        )}
                       </button>
                       <span aria-hidden className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-mint text-sm font-bold text-teal-deep">
                         {user?.full_name
@@ -601,29 +868,36 @@ export default function DispatchApp() {
                     ))}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDropoff("Gwarimpa Estate gate");
-                      setReceiver("Aisha Bello");
-                      setProgress(0.45);
-                      setStage("tracking");
-                    }}
-                    className="mt-5 w-full rounded-3xl bg-cream p-5 text-left shadow-card transition hover:brightness-[0.99] active:scale-[0.99]"
-                  >
-                    <span className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-bold text-cream-text">1 delivery in progress</span>
-                      <span className="rounded-full bg-white px-2.5 py-1 text-xs font-bold text-cream-text">On the way</span>
-                    </span>
-                    <span className="mt-2 block text-base font-bold text-ink">RF-1042 · Pharmacy items</span>
-                    <span className="mt-1 block text-sm text-muted-light">
-                      To Aisha Bello in Gwarimpa
-                    </span>
-                    <span className="mt-3 flex items-center gap-1.5 text-sm font-bold text-teal">
-                      <Clock size={18} weight="bold" aria-hidden />
-                      About 18-27 mins to delivery · Tap to track
-                    </span>
-                  </button>
+                  {activeDelivery && (
+                    <button
+                      type="button"
+                      onClick={() => setStage(stageForDelivery(activeDelivery))}
+                      className="mt-5 w-full rounded-3xl bg-cream p-5 text-left shadow-card transition hover:brightness-[0.99] active:scale-[0.99]"
+                    >
+                      <span className="flex items-center justify-between gap-3">
+                        <span className="text-sm font-bold text-cream-text">1 delivery in progress</span>
+                        <span className="rounded-full bg-white px-2.5 py-1 text-xs font-bold text-cream-text">
+                          {activeDelivery.status === "requested"
+                            ? "Finding rider"
+                            : activeDelivery.status === "assigned"
+                              ? "Rider assigned"
+                              : activeDelivery.status === "picked_up"
+                                ? "Picked up"
+                                : "On the way"}
+                        </span>
+                      </span>
+                      <span className="mt-2 block text-base font-bold text-ink">
+                        {packageLabel(activeDelivery.package_type)} · {formatKobo(activeDelivery.total_kobo)}
+                      </span>
+                      <span className="mt-1 block text-sm text-muted-light">
+                        {activeDelivery.pickup_address} to {activeDelivery.dropoff_address}
+                      </span>
+                      <span className="mt-3 flex items-center gap-1.5 text-sm font-bold text-teal">
+                        <Clock size={18} weight="bold" aria-hidden />
+                        Tap to track your delivery
+                      </span>
+                    </button>
+                  )}
 
                   <h2 className="mt-7 text-lg font-bold">What would you like to do?</h2>
                   <button
@@ -660,7 +934,7 @@ export default function DispatchApp() {
                   </button>
 
                   <div className="mt-7 flex items-center justify-between">
-                    <h2 className="text-lg font-bold">Recent deliveries</h2>
+                    <h2 className="text-lg font-bold">Recent deliveries <span className="text-sm font-semibold text-muted-light">(examples)</span></h2>
                     <button type="button" onClick={() => setTab("deliveries")} className="min-h-[44px] text-sm font-bold text-teal">
                       See all
                     </button>
@@ -705,19 +979,31 @@ export default function DispatchApp() {
                 <div className="animate-fade-up">
                   <h1 className="text-xl font-bold">Your deliveries</h1>
                   <p className="mt-1 text-sm text-muted-light">Track current deliveries and repeat past ones.</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDropoff("Gwarimpa Estate gate");
-                      setProgress(0.45);
-                      setStage("tracking");
-                    }}
-                    className="mt-5 w-full rounded-3xl bg-cream p-5 text-left"
-                  >
-                    <span className="text-sm font-bold text-cream-text">In progress · RF-1042</span>
-                    <span className="mt-1 block font-bold">Wuse to Gwarimpa</span>
-                    <span className="text-sm text-muted-light">Pharmacy items · About 18-27 mins left</span>
-                  </button>
+                  {activeDelivery ? (
+                    <button
+                      type="button"
+                      onClick={() => setStage(stageForDelivery(activeDelivery))}
+                      className="mt-5 w-full rounded-3xl bg-cream p-5 text-left"
+                    >
+                      <span className="text-sm font-bold text-cream-text">
+                        In progress · {activeDelivery.status.replace("_", " ")}
+                      </span>
+                      <span className="mt-1 block font-bold">
+                        {activeDelivery.pickup_address} to {activeDelivery.dropoff_address}
+                      </span>
+                      <span className="text-sm text-muted-light">
+                        {packageLabel(activeDelivery.package_type)} · {formatKobo(activeDelivery.total_kobo)} · Tap to track
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="mt-5 rounded-3xl bg-teal-input p-5">
+                      <p className="font-bold">No delivery in progress</p>
+                      <p className="mt-1 text-sm text-muted-light">
+                        When you book a rider, your live delivery will show here.
+                      </p>
+                    </div>
+                  )}
+                  <p className="helper mt-5">Example past deliveries:</p>
                   <ul className="mt-4 space-y-3">
                     {RECENT_DELIVERIES.map((d) => (
                       <li key={d.id} className="flex items-center gap-3 rounded-3xl bg-teal-input p-4">
@@ -1108,7 +1394,7 @@ export default function DispatchApp() {
                       className="input-field"
                       aria-invalid={Boolean(errors.phone)}
                     />
-                    <p className="helper">We will send them tracking updates and the delivery code.</p>
+                    <p className="helper">Share the receiver code with them yourself after booking. We do not text it to them yet.</p>
                     {errors.phone && <p role="alert" className="field-error">{errors.phone}</p>}
 
                     <label className="label mt-4" htmlFor="gate">Gate or estate instruction <span className="font-normal text-muted-light">(optional)</span></label>
@@ -1129,7 +1415,7 @@ export default function DispatchApp() {
                       <span>
                         <span className="block text-sm font-bold">{photoName ? "Photo added" : "Add a photo of the parcel"}</span>
                         <span className="block text-xs text-muted-light">
-                          {photoName || "Optional. It helps the rider confirm pickup."}
+                          {photoName ? `${photoName} — photo upload is not ready yet, so this stays on your phone.` : "Optional. Photo upload is not ready yet, so this stays on your phone."}
                         </span>
                       </span>
                     </label>
@@ -1186,7 +1472,9 @@ export default function DispatchApp() {
                           <Package size={30} className="text-teal" aria-hidden />
                           <span className="text-xs font-bold">{label}</span>
                           <span className="text-xs text-muted-light">
-                            {label === "Pickup photo" && photoName ? photoName : "Added by the rider"}
+                            {label === "Pickup photo" && photoName
+                              ? "On your phone only for now"
+                              : "Photo proof is coming next"}
                           </span>
                         </div>
                       ))}
@@ -1219,17 +1507,25 @@ export default function DispatchApp() {
                           : (liveQuote.note ?? "No hidden charges. This is the full price.")}
                     </p>
 
+                    {createError && (
+                      <p role="alert" className="mt-5 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
+                        <WarningCircle size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+                        {createError}
+                      </p>
+                    )}
                     <button
                       type="button"
                       className="btn-primary mt-6"
                       onClick={requestRider}
-                      disabled={liveQuote.isOutsideFct}
+                      disabled={liveQuote.isOutsideFct || creating}
                     >
                       {liveQuote.isOutsideFct ? (
                         "We only operate within Abuja (FCT)."
+                      ) : creating ? (
+                        "Requesting your rider…"
                       ) : (
                         <>
-                          {scheduled ? "Book scheduled delivery" : "Request rider"} ·{" "}
+                          {createError ? "Try again" : scheduled ? "Book scheduled delivery" : "Request rider"} ·{" "}
                           <Price kobo={quote.totalKobo} />
                         </>
                       )}
@@ -1242,148 +1538,291 @@ export default function DispatchApp() {
               )}
             </div>
           </div>
-        ) : stage === "finding" || stage === "assigned" || stage === "tracking" || stage === "delivered" ? (
+        ) : stage === "finding" ||
+          stage === "assigned" ||
+          stage === "tracking" ||
+          stage === "delivered" ||
+          stage === "ended" ? (
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="relative h-[300px] shrink-0">
               <AbujaMap
-                pickup={pickup || "Wuse"}
-                dropoff={dropoff || "Gwarimpa"}
+                pickup={activeDelivery?.pickup_address ?? pickup ?? "Wuse"}
+                dropoff={activeDelivery?.dropoff_address ?? dropoff ?? "Gwarimpa"}
                 radar={stage === "finding"}
-                progress={stage === "tracking" || stage === "delivered" ? progress : stage === "assigned" ? 0.04 : undefined}
+                progress={stage === "finding" ? undefined : progressForDelivery(activeDelivery)}
                 className="h-full w-full"
               />
               <div className="absolute left-4 top-4 rounded-full bg-white/95 px-3.5 py-2 shadow-card">
                 <Logo size={24} wordmarkClassName="text-base" />
               </div>
-              {(stage === "tracking" || stage === "assigned") && (
+              {(stage === "tracking" || stage === "assigned") && activeDelivery && (
                 <div className="absolute bottom-9 right-4 rounded-2xl bg-white px-4 py-3 shadow-card animate-pop-in" aria-live="polite">
-                  <p className="tnum text-base font-bold">{stage === "assigned" ? "6-9 mins" : `${etaMins}-${etaMins + 7} mins`}</p>
-                  <p className="text-xs text-muted-light">{stage === "assigned" ? "Rider to pickup" : "To delivery"}</p>
+                  <p className="tnum text-base font-bold">
+                    {activeDelivery.distance_km
+                      ? `${activeDelivery.distance_km.toFixed(1)} km`
+                      : formatKobo(activeDelivery.total_kobo)}
+                  </p>
+                  <p className="text-xs text-muted-light">
+                    {activeDelivery.status === "assigned"
+                      ? "Rider is coming to pickup"
+                      : activeDelivery.duration_min
+                        ? `About ${activeDelivery.duration_min} mins trip`
+                        : "On the way"}
+                  </p>
                 </div>
               )}
             </div>
 
             <div key={stage} className="sheet scrollbar-hide relative z-10 -mt-6 flex-1 animate-sheet-up overflow-y-auto px-5 pb-7 pt-6">
+              {pollError && stage !== "delivered" && stage !== "ended" && (
+                <p role="status" className="mb-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
+                  <WarningCircle size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+                  {pollError}
+                </p>
+              )}
+
               {stage === "finding" && (
                 <div className="text-center">
                   <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-teal-mint text-teal">
                     <NavigationArrow size={32} weight="fill" className="animate-pulse" aria-hidden />
                   </span>
-                  <h1 className="mt-4 text-xl font-bold">Finding a rider near {pickup || "you"}</h1>
-                  <p className="mx-auto mt-2 max-w-[300px] text-sm leading-relaxed text-muted-light">
-                    We are asking riders close to pickup first. This usually takes under a minute.
-                  </p>
-                  <div className="mx-auto mt-6 h-1.5 max-w-[240px] overflow-hidden rounded-full bg-teal-mint">
-                    <div className="h-full w-2/3 animate-pulse rounded-full bg-teal" />
-                  </div>
+                  {activeDelivery?.scheduled_for &&
+                  new Date(activeDelivery.scheduled_for).getTime() > Date.now() + 60 * 60 * 1000 ? (
+                    <>
+                      <h1 className="mt-4 text-xl font-bold">Delivery booked</h1>
+                      <p className="mx-auto mt-2 max-w-[310px] text-sm leading-relaxed text-muted-light">
+                        Pickup is {formatLagosDateTime(activeDelivery.scheduled_for)} from{" "}
+                        {activeDelivery.pickup_address}. We will look for a rider closer
+                        to that time. Your pickup and receiver codes will show here
+                        once a rider accepts.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h1 className="mt-4 text-xl font-bold">
+                        Finding a rider near {activeDelivery?.pickup_address ?? pickup}
+                      </h1>
+                      <p className="mx-auto mt-2 max-w-[310px] text-sm leading-relaxed text-muted-light">
+                        Your request is live. Approved riders nearby can accept it,
+                        and this screen updates every few seconds. Your pickup and
+                        receiver codes will show here once a rider accepts.
+                      </p>
+                      <div className="mx-auto mt-6 h-1.5 max-w-[240px] overflow-hidden rounded-full bg-teal-mint">
+                        <div className="h-full w-2/3 animate-pulse rounded-full bg-teal" />
+                      </div>
+                    </>
+                  )}
+                  {activeDelivery && (
+                    <p className="tnum mt-5 text-sm font-semibold text-muted-light">
+                      {activeDelivery.pickup_address} to {activeDelivery.dropoff_address} ·{" "}
+                      {formatKobo(activeDelivery.total_kobo)}
+                    </p>
+                  )}
                   <button
                     type="button"
                     className="btn-secondary mt-8"
-                    onClick={() => {
-                      setStage("summary");
-                      setToast("Request cancelled. You have not been charged.");
-                    }}
+                    onClick={cancelActiveDelivery}
+                    disabled={cancelling || !activeDelivery}
                   >
-                    Cancel request
+                    {cancelling ? "Cancelling…" : "Cancel request"}
                   </button>
                 </div>
               )}
 
-              {(stage === "assigned" || stage === "tracking") && (
+              {(stage === "assigned" || stage === "tracking") && activeDelivery && (
                 <>
                   <p className="text-sm font-bold text-teal">
-                    {stage === "assigned" ? "Rider found" : progress < 0.18 ? "Rider is going to pickup" : progress < 0.45 ? "Parcel picked up" : "On the way to receiver"}
+                    {activeDelivery.status === "assigned"
+                      ? activeDelivery.arrived_pickup_at
+                        ? "Rider has arrived at pickup"
+                        : "Rider found"
+                      : activeDelivery.status === "picked_up"
+                        ? "Parcel picked up"
+                        : "On the way to receiver"}
                   </p>
                   <h1 className="mt-1 text-xl font-bold">
-                    {stage === "assigned" ? `${RIDER.name.split(" ")[0]} is coming to pick up` : `Arriving in about ${etaMins}-${etaMins + 7} mins`}
+                    {activeDelivery.status === "assigned"
+                      ? `${(activeDelivery.courier?.full_name ?? "Your rider").split(" ")[0]} is coming to pick up`
+                      : activeDelivery.status === "picked_up"
+                        ? "Your parcel is with the rider"
+                        : `On the way to ${activeDelivery.receiver_name.split(" ")[0]}`}
                   </h1>
+                  <p className="mt-1 text-sm text-muted-light">
+                    {activeDelivery.pickup_address} to {activeDelivery.dropoff_address}
+                    {activeDelivery.distance_km
+                      ? ` · ${activeDelivery.distance_km.toFixed(1)} km`
+                      : ""}
+                    {activeDelivery.duration_min
+                      ? ` · about ${activeDelivery.duration_min} mins trip`
+                      : ""}
+                  </p>
 
                   <div className="mt-5 flex items-center gap-4 rounded-3xl bg-teal-soft p-4">
                     <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-teal text-base font-bold text-white">
-                      {RIDER.initials}
+                      {initialsOf(activeDelivery.courier?.full_name ?? "Rider")}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-bold">{RIDER.name}</span>
+                      <span className="block truncate font-bold">
+                        {activeDelivery.courier?.full_name ?? "Your rider"}
+                      </span>
                       <span className="flex items-center gap-1 text-sm text-muted-light">
                         <Star size={16} weight="fill" className="text-cream-deep" aria-hidden />
-                        {RIDER.rating} · {RIDER.completedDeliveries.toLocaleString()} deliveries
+                        {activeDelivery.courier?.rating?.toFixed(1) ?? "New rider"}
+                        {activeDelivery.courier
+                          ? ` · ${activeDelivery.courier.total_deliveries} deliveries`
+                          : ""}
                       </span>
-                      <span className="block text-sm text-muted-light">{RIDER.vehicle}</span>
+                      <span className="block text-sm capitalize text-muted-light">
+                        {activeDelivery.vehicle
+                          ? `${activeDelivery.vehicle.color} ${activeDelivery.vehicle.make} ${activeDelivery.vehicle.model}`
+                          : activeDelivery.vehicle_type}
+                      </span>
                     </span>
                     <span className="text-right">
                       <span className="block text-xs font-semibold text-muted-light">Plate number</span>
-                      <span className="tnum block text-lg font-bold tracking-wide">{RIDER.plate}</span>
+                      <span className="tnum block text-lg font-bold tracking-wide">
+                        {activeDelivery.vehicle?.plate_number ?? "To confirm"}
+                      </span>
                     </span>
                   </div>
 
                   <div className="mt-3 grid grid-cols-2 gap-2.5">
-                    <a href={`tel:${RIDER.phone.replace(/\s/g, "")}`} className="btn-secondary">
-                      <Phone size={20} weight="bold" aria-hidden /> Call rider
-                    </a>
-                    <button type="button" className="btn-secondary" onClick={() => setToast("Chat will open here. In the full app you can message the rider and share a gate photo.")}>
+                    {activeDelivery.courier?.phone ? (
+                      <a
+                        href={`tel:${activeDelivery.courier.phone.replace(/\s/g, "")}`}
+                        className="btn-secondary"
+                      >
+                        <Phone size={20} weight="bold" aria-hidden /> Call rider
+                      </a>
+                    ) : (
+                      <button type="button" className="btn-secondary" disabled>
+                        <Phone size={20} weight="bold" aria-hidden /> Call rider
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        setToast("In-app chat is not ready yet. Please call the rider for now.")
+                      }
+                    >
                       <ChatCircle size={20} weight="bold" aria-hidden /> Message
                     </button>
                   </div>
 
                   <div className="mt-6">
-                    <Timeline progress={stage === "assigned" ? 0.05 : progress} />
+                    <Timeline progress={progressForDelivery(activeDelivery)} />
                   </div>
 
                   <div className="mt-6 grid grid-cols-2 gap-2.5">
                     <div className="rounded-3xl bg-cream p-4 text-center">
                       <p className="text-xs font-bold text-cream-text">Pickup code</p>
-                      <p className="tnum mt-1 text-[26px] font-bold tracking-[0.18em]">4821</p>
+                      <p className="tnum mt-1 text-[26px] font-bold tracking-[0.18em]">
+                        {activeDelivery.pickup_code ?? "----"}
+                      </p>
                       <p className="text-xs text-muted-light">Give this to the rider at pickup</p>
                     </div>
                     <div className="rounded-3xl bg-teal-mint p-4 text-center">
                       <p className="text-xs font-bold text-teal-deep">Receiver code</p>
-                      <p className="tnum mt-1 text-[26px] font-bold tracking-[0.18em]">7319</p>
-                      <p className="text-xs text-teal-deep/75">Receiver shares it only when the parcel arrives</p>
+                      <p className="tnum mt-1 text-[26px] font-bold tracking-[0.18em]">
+                        {activeDelivery.receiver_code ?? "----"}
+                      </p>
+                      <p className="text-xs text-teal-deep/75">
+                        Share it with {activeDelivery.receiver_name.split(" ")[0]} only when
+                        the parcel arrives
+                      </p>
                     </div>
                   </div>
 
-                  {stage === "assigned" ? (
+                  <div className="mt-6 grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      className="btn-primary mt-6"
-                      onClick={() => {
-                        setProgress(0.05);
-                        setStage("tracking");
-                      }}
+                      className="btn-secondary"
+                      onClick={() =>
+                        setToast(
+                          "Share tracking is not ready yet. You can tell the receiver the rider name and plate above."
+                        )
+                      }
                     >
-                      Track delivery
+                      <ShareNetwork size={20} weight="bold" aria-hidden /> Share tracking
                     </button>
-                  ) : (
-                    <>
-                      <div className="mt-6 grid grid-cols-2 gap-2.5">
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => setToast("Tracking link copied. Send it to the receiver on WhatsApp or SMS.")}
-                        >
-                          <ShareNetwork size={20} weight="bold" aria-hidden /> Share tracking
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => setToast("Support: call or WhatsApp 0803 555 0100. Quote delivery RF-1053.")}
-                        >
-                          <ChatCircle size={20} weight="bold" aria-hidden /> Get help
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        className="mt-3 min-h-[48px] w-full text-sm font-semibold text-muted-light underline underline-offset-4"
-                        onClick={() => setProgress((p) => Math.min(0.99, p + 0.3))}
-                      >
-                        Prototype: speed up simulation
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        setToast(
+                          "Support chat is not ready in the app yet. Call your rider first if something is wrong."
+                        )
+                      }
+                    >
+                      <ChatCircle size={20} weight="bold" aria-hidden /> Get help
+                    </button>
+                  </div>
+                  {activeDelivery.status === "assigned" && (
+                    <button
+                      type="button"
+                      className="mt-3 min-h-[48px] w-full text-sm font-semibold text-danger-light underline underline-offset-4 disabled:opacity-50"
+                      onClick={cancelActiveDelivery}
+                      disabled={cancelling}
+                    >
+                      {cancelling ? "Cancelling…" : "Cancel this delivery"}
+                    </button>
                   )}
                 </>
               )}
 
-              {stage === "delivered" && (
+              {stage === "ended" && activeDelivery && (
+                <div className="animate-fade-up text-center">
+                  <span className="mx-auto flex h-[76px] w-[76px] items-center justify-center rounded-full bg-cream text-cream-text">
+                    <WarningCircle size={40} weight="bold" aria-hidden />
+                  </span>
+                  <h1 className="mt-4 text-xl font-bold">
+                    {activeDelivery.status === "expired"
+                      ? "We could not find a rider in time"
+                      : activeDelivery.status === "cancelled"
+                        ? "Delivery cancelled"
+                        : "This delivery could not be completed"}
+                  </h1>
+                  <p className="mx-auto mt-2 max-w-[320px] text-sm leading-relaxed text-muted-light">
+                    {activeDelivery.status === "expired"
+                      ? "No rider accepted before the request expired. You have not been charged in the app. Please book again and we will keep looking."
+                      : activeDelivery.status === "cancelled"
+                        ? "This booking is closed and you have not been charged in the app."
+                        : activeDelivery.failure_reason ||
+                          "The rider reported a problem with this delivery. Please book again or contact support."}
+                  </p>
+                  <p className="tnum mt-4 text-sm font-semibold text-muted-light">
+                    {activeDelivery.pickup_address} to {activeDelivery.dropoff_address} ·{" "}
+                    {formatKobo(activeDelivery.total_kobo)}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-primary mt-6"
+                    onClick={() => {
+                      setActiveDelivery(null);
+                      idempotencyKeyRef.current = null;
+                      setCreateError("");
+                      setStage("summary");
+                    }}
+                  >
+                    Book again
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary mt-3"
+                    onClick={() => {
+                      setActiveDelivery(null);
+                      idempotencyKeyRef.current = null;
+                      setStage("home");
+                      setTab("home");
+                    }}
+                  >
+                    Back to home
+                  </button>
+                </div>
+              )}
+
+              {stage === "delivered" && activeDelivery && (
                 <div className="animate-fade-up text-center">
                   <span className="mx-auto flex h-[76px] w-[76px] items-center justify-center rounded-full bg-teal text-white animate-pop-in">
                     <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden>
@@ -1401,35 +1840,78 @@ export default function DispatchApp() {
                   </span>
                   <h1 className="mt-4 text-xl font-bold">Delivered safely</h1>
                   <p className="mx-auto mt-2 max-w-[310px] text-sm leading-relaxed text-muted-light">
-                    {receiver || "The receiver"} confirmed with the delivery code. Photo proof and receipt are saved below.
+                    {activeDelivery.receiver_name} confirmed with the receiver code.
+                    Your receipt is below.
                   </p>
 
                   <div className="mt-6 grid grid-cols-2 gap-2.5 text-left">
                     <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-3xl bg-teal-input p-4 text-center">
                       <Package size={30} className="text-teal" aria-hidden />
                       <span className="text-xs font-bold">Pickup photo</span>
-                      <span className="text-xs text-muted-light">Confirmed at {pickup || "pickup"}</span>
+                      <span className="text-xs text-muted-light">
+                        {activeDelivery.pickup_photo_url
+                          ? "Saved with this delivery"
+                          : "Photo proof is not ready yet"}
+                      </span>
                     </div>
                     <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-3xl bg-teal-mint p-4 text-center">
                       <Check size={30} weight="bold" className="text-teal" aria-hidden />
-                      <span className="text-xs font-bold">Delivery photo</span>
-                      <span className="text-xs text-teal-deep/75">Code 7319 confirmed</span>
+                      <span className="text-xs font-bold">Delivery confirmed</span>
+                      <span className="text-xs text-teal-deep/75">
+                        {activeDelivery.proof_photo_url
+                          ? "Photo saved with this delivery"
+                          : "Receiver code matched"}
+                      </span>
                     </div>
                   </div>
 
                   <div className="mt-4 rounded-3xl bg-teal-soft p-5 text-left">
                     <p className="flex items-center gap-2 text-sm font-bold">
-                      <Receipt size={20} className="text-teal" aria-hidden /> Receipt · RF-1053
+                      <Receipt size={20} className="text-teal" aria-hidden /> Receipt ·{" "}
+                      {activeDelivery.id.slice(0, 8).toUpperCase()}
                     </p>
                     <dl className="mt-3 space-y-2 text-sm">
-                      <div className="flex justify-between"><dt className="text-muted-light">Route</dt><dd className="font-semibold">{pickup || "Wuse"} to {dropoff || "Gwarimpa"}</dd></div>
-                      <div className="flex justify-between"><dt className="text-muted-light">Paid by</dt><dd className="font-semibold">{whoPays === "me" ? "You" : "Receiver"} · {payment === "cod" ? "Cash" : payment === "card" ? "Card" : "Transfer"}</dd></div>
-                      <div className="flex justify-between border-t border-teal-mint pt-2.5 font-bold"><dt>Total</dt><dd className="tnum">{formatKobo(quote.totalKobo)}</dd></div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted-light">Route</dt>
+                        <dd className="text-right font-semibold">
+                          {activeDelivery.pickup_address} to {activeDelivery.dropoff_address}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted-light">Rider</dt>
+                        <dd className="font-semibold">
+                          {activeDelivery.courier?.full_name ?? "RouteFlow rider"}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted-light">Paid by</dt>
+                        <dd className="font-semibold">
+                          {activeDelivery.who_pays === "sender" ? "You" : "Receiver"} ·{" "}
+                          {activeDelivery.payment_method === "cash_on_delivery"
+                            ? "Cash on delivery"
+                            : activeDelivery.payment_method === "card"
+                              ? "Card"
+                              : "Transfer"}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between border-t border-teal-mint pt-2.5 font-bold">
+                        <dt>Total</dt>
+                        <dd className="tnum">{formatKobo(activeDelivery.total_kobo)}</dd>
+                      </div>
                     </dl>
+                    {(activeDelivery.payment_method === "card" ||
+                      activeDelivery.payment_method === "transfer") && (
+                      <p className="helper mt-3">
+                        Card and transfer payment collection is not wired yet, so no
+                        money was taken in the app for this delivery.
+                      </p>
+                    )}
                   </div>
 
                   <fieldset className="mt-6">
-                    <legend className="text-sm font-bold">How was {RIDER.name.split(" ")[0]}?</legend>
+                    <legend className="text-sm font-bold">
+                      How was {(activeDelivery.courier?.full_name ?? "your rider").split(" ")[0]}?
+                    </legend>
                     <div className="mt-2 flex justify-center gap-1.5">
                       {[1, 2, 3, 4, 5].map((star) => (
                         <button
@@ -1437,10 +1919,7 @@ export default function DispatchApp() {
                           type="button"
                           aria-label={`Rate ${star} star${star > 1 ? "s" : ""}`}
                           aria-pressed={rating === star}
-                          onClick={() => {
-                            setRating(star);
-                            setToast(`Thanks. You rated ${RIDER.name.split(" ")[0]} ${star} star${star > 1 ? "s" : ""}.`);
-                          }}
+                          onClick={() => setRating(star)}
                           className="flex h-12 w-12 items-center justify-center rounded-full transition hover:bg-cream active:scale-90"
                         >
                           <Star
@@ -1452,17 +1931,22 @@ export default function DispatchApp() {
                         </button>
                       ))}
                     </div>
+                    <p className="helper">
+                      Rating saving is not ready yet, so this stays on this screen for now.
+                    </p>
                   </fieldset>
 
                   <button
                     type="button"
                     className="btn-primary mt-5"
                     onClick={() => {
+                      setActiveDelivery(null);
+                      idempotencyKeyRef.current = null;
                       setDropoff("");
                       setReceiver("");
                       setReceiverPhone("");
                       setGate("");
-                      setProgress(0);
+                      setRating(0);
                       setStage("home");
                       setTab("home");
                     }}
@@ -1472,7 +1956,11 @@ export default function DispatchApp() {
                   <button
                     type="button"
                     className="mt-2 min-h-[48px] w-full text-sm font-semibold text-muted-light underline underline-offset-4"
-                    onClick={() => setToast("Tell us what went wrong and we will look into it today.")}
+                    onClick={() =>
+                      setToast(
+                        "Problem reporting is not ready in the app yet. Please contact RouteFlow support directly."
+                      )
+                    }
                   >
                     Report a problem
                   </button>
@@ -1609,6 +2097,161 @@ function RiderMode({
   };
   const [requests, setRequests] = useState<RiderRequest[]>(RIDER_REQUESTS);
   const [active, setActive] = useState<RiderRequest | null>(null);
+  // Real delivery state for an approved, online rider. Guest/unapproved
+  // riders keep the labelled example requests above.
+  const [realRequests, setRealRequests] = useState<AvailableDelivery[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [realActive, setRealActive] = useState<Delivery | null>(null);
+  const [requestsError, setRequestsError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const isApproved = isRider && courierProfile?.status === "approved";
+  const realMode = Boolean(isApproved && online);
+
+  // Resume a real active job on load/sign-in.
+  useEffect(() => {
+    if (!isRider) return;
+    let cancelled = false;
+    getMyActiveDelivery()
+      .then((delivery) => {
+        if (!cancelled && delivery) setRealActive(delivery);
+      })
+      .catch(() => {
+        // Offline: the requests poll below will surface the problem.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isRider, user?.id]);
+
+  // Poll available requests every 5 seconds while approved and online.
+  // No WebSocket yet; repeated failures back off and say so plainly.
+  useEffect(() => {
+    if (!realMode || realActive || tab !== "requests") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let errors = 0;
+    const poll = async () => {
+      try {
+        const list = await listAvailableDeliveries();
+        if (cancelled) return;
+        errors = 0;
+        setRequestsError("");
+        setRealRequests(list);
+        timer = setTimeout(poll, 5000);
+      } catch (error) {
+        if (cancelled) return;
+        errors += 1;
+        setRequestsError(
+          error instanceof Error
+            ? `${error.message} Still trying…`
+            : "Connection problem. Still trying to load requests…"
+        );
+        timer = setTimeout(poll, Math.min(30000, 5000 * 2 ** errors));
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [realMode, realActive, tab]);
+
+  // Poll the active job so a customer cancellation shows up promptly.
+  const realActiveId = realActive?.id;
+  const realActiveStatus = realActive?.status;
+  useEffect(() => {
+    if (!realActiveId || !realActiveStatus) return;
+    if (["delivered", "cancelled", "expired", "failed"].includes(realActiveStatus)) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let errors = 0;
+    const poll = async () => {
+      try {
+        const fresh = await getDelivery(realActiveId);
+        if (cancelled) return;
+        errors = 0;
+        if (["cancelled", "expired", "failed"].includes(fresh.status)) {
+          setRealActive(null);
+          showToast(
+            fresh.status === "cancelled"
+              ? "The customer cancelled this delivery."
+              : "This delivery is no longer active."
+          );
+          return;
+        }
+        if (fresh.status === "requested") {
+          setRealActive(null);
+          showToast("This job went back to available requests.");
+          return;
+        }
+        setRealActive(fresh);
+        timer = setTimeout(poll, 5000);
+      } catch {
+        if (cancelled) return;
+        errors += 1;
+        timer = setTimeout(poll, Math.min(30000, 5000 * 2 ** errors));
+      }
+    };
+    timer = setTimeout(poll, 5000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [realActiveId, realActiveStatus]);
+
+  const acceptReal = async (request: AvailableDelivery) => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      const delivery = await acceptDelivery(request.id);
+      setRealActive(delivery);
+      setCode("");
+      setCodeError("");
+      showToast("Job accepted. Head to pickup and ask the sender for the pickup code.");
+    } catch (error) {
+      showToast(
+        error instanceof Error
+          ? error.message
+          : "That job is no longer available. Pick another request."
+      );
+      setRealRequests((list) => list.filter((r) => r.id !== request.id));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const realAction = async (action: () => Promise<Delivery>, doneMessage?: string) => {
+    if (!realActive || actionBusy) return;
+    setActionBusy(true);
+    setCodeError("");
+    try {
+      const updated = await action();
+      setCode("");
+      if (updated.status === "delivered") {
+        setRealActive(null);
+        showToast(
+          "Delivery complete. The receiver code matched. Earnings will show here when payments are wired."
+        );
+        setTab("requests");
+      } else if (updated.status === "requested") {
+        setRealActive(null);
+        showToast("Job released. Another rider can accept it now.");
+      } else if (["cancelled", "failed", "expired"].includes(updated.status)) {
+        setRealActive(null);
+        showToast(doneMessage ?? "This job is closed.");
+      } else {
+        setRealActive(updated);
+        if (doneMessage) showToast(doneMessage);
+      }
+    } catch (error) {
+      setCodeError(
+        error instanceof Error ? error.message : "That did not work. Check and try again."
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  };
   const [step, setStep] = useState(0);
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState("");
@@ -1617,15 +2260,15 @@ function RiderMode({
 
   const steps = [
     { title: "Go to pickup", body: active ? `${active.pickup}. Call the sender when you arrive.` : "", action: "I have arrived" },
-    { title: "Confirm pickup", body: "Ask the sender for the pickup code. Demo code: 4821.", action: "Confirm pickup", code: "4821" },
+    { title: "Confirm pickup", body: "Ask the sender for the pickup code. Example code: 4821.", action: "Confirm pickup", code: "4821" },
     { title: "Deliver the parcel", body: active ? `Take it to ${active.dropoff}. Receiver: ${active.recipient}.` : "", action: "I have arrived" },
-    { title: "Confirm delivery", body: "Ask the receiver for their code. Demo code: 7319. Only hand over the parcel after the code matches.", action: "Complete delivery", code: "7319" },
+    { title: "Confirm delivery", body: "Ask the receiver for their code. Example code: 7319. Only hand over the parcel after the code matches.", action: "Complete delivery", code: "7319" },
   ];
 
   const advance = () => {
     const current = steps[step];
     if (current.code && code.trim() !== current.code) {
-      setCodeError(`That code does not match. Check it and try again. Demo code is ${current.code}.`);
+      setCodeError(`That code does not match. Check it and try again. Example code is ${current.code}.`);
       return;
     }
     setCode("");
@@ -1722,9 +2365,108 @@ function RiderMode({
           </p>
         )}
 
-        {tab === "requests" && !active && (
+        {tab === "requests" && !active && !realActive && (
           <div className="mt-5 animate-fade-up">
-            {!online ? (
+            {realMode ? (
+              <>
+                {requestsError && (
+                  <p role="status" className="mb-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
+                    <WarningCircle size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+                    {requestsError}
+                  </p>
+                )}
+                {realRequests.filter((r) => !dismissedIds.includes(r.id)).length === 0 ? (
+                  <div className="rounded-3xl bg-teal-input p-6 text-center">
+                    <Package size={44} className="mx-auto text-teal" aria-hidden />
+                    <p className="mt-3 font-bold">No requests right now</p>
+                    <p className="mt-1 text-sm leading-relaxed text-muted-light">
+                      You are online and this list refreshes every few seconds.
+                      Stay near busy areas like Wuse or Banex.
+                    </p>
+                  </div>
+                ) : (
+                  <ul className="space-y-4">
+                    {realRequests
+                      .filter((r) => !dismissedIds.includes(r.id))
+                      .map((req) => (
+                        <li key={req.id} className="rounded-3xl border-2 border-teal-input bg-white p-5 shadow-card animate-fade-up">
+                          <div className="flex items-start justify-between gap-3">
+                            <span>
+                              <span className="block font-bold">
+                                {packageLabel(req.package_type)}
+                                {req.quantity > 1 ? ` · ${req.quantity} items` : ""}
+                                {req.fragile ? " · Fragile" : ""}
+                              </span>
+                              <span className="block text-sm text-muted-light">
+                                Receiver: {req.receiver_first_name}
+                                {req.scheduled_for
+                                  ? ` · Pickup ${formatLagosDateTime(req.scheduled_for)}`
+                                  : ""}
+                              </span>
+                            </span>
+                            <span className="text-right">
+                              <span className="tnum block text-lg font-bold text-teal">
+                                {formatKobo(req.total_kobo)}
+                              </span>
+                              <span className="block text-xs text-muted-light">Delivery total</span>
+                            </span>
+                          </div>
+                          <div className="mt-4 space-y-2.5 text-sm">
+                            <p className="flex gap-2.5">
+                              <span aria-hidden className="mt-1.5 h-3 w-3 shrink-0 rounded-full border-[3px] border-teal bg-white" />
+                              <span><span className="font-semibold text-muted-light">Pickup · </span>{req.pickup_address}</span>
+                            </p>
+                            <p className="flex gap-2.5">
+                              <MapPin size={18} weight="fill" className="shrink-0 text-teal-deep" aria-hidden />
+                              <span><span className="font-semibold text-muted-light">Drop off · </span>{req.dropoff_address}</span>
+                            </p>
+                            <p className="flex flex-wrap items-center gap-2 text-muted-light">
+                              {vehicleIcon(req.vehicle_type, 20)}
+                              {req.distance_km ? `${req.distance_km.toFixed(1)} km` : ""}
+                              {req.duration_min ? ` · about ${req.duration_min} mins` : ""}
+                              <span className="rounded-full bg-teal-soft px-2.5 py-1 text-xs font-bold text-teal-deep">
+                                {req.who_pays === "receiver" ? "Receiver pays" : "Sender pays"} ·{" "}
+                                {req.payment_method === "cash_on_delivery"
+                                  ? "Cash on delivery"
+                                  : req.payment_method === "card"
+                                    ? "Card"
+                                    : "Transfer"}
+                              </span>
+                              {req.payment_method === "cash_on_delivery" && req.who_pays === "receiver" && (
+                                <span className="rounded-full bg-cream px-2.5 py-1 text-xs font-bold text-cream-text">
+                                  Collect {formatKobo(req.total_kobo)} cash
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                          <div className="mt-4 grid grid-cols-2 gap-2.5">
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={actionBusy}
+                              onClick={() => {
+                                setDismissedIds((ids) => [...ids, req.id]);
+                                showToast("Request hidden. Other riders can still accept it.");
+                              }}
+                            >
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              disabled={actionBusy}
+                              onClick={() => void acceptReal(req)}
+                            >
+                              {actionBusy ? "Accepting…" : "Accept"}
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+              </>
+            ) : !online ? (
+
               <div className="rounded-3xl bg-teal-input p-6 text-center">
                 <Motorcycle size={44} className="mx-auto text-teal" aria-hidden />
                 <p className="mt-3 font-bold">You are offline</p>
@@ -1743,10 +2485,12 @@ function RiderMode({
                   Stay near Wuse or Banex. New jobs usually come in quickly at busy times.
                 </p>
                 <button type="button" className="btn-secondary mt-5" onClick={() => setRequests(RIDER_REQUESTS)}>
-                  Prototype: load requests again
+                  Show example requests again
                 </button>
               </div>
             ) : (
+              <>
+              <p className="helper mb-3">Example requests — sign in as an approved rider and go online to see real jobs.</p>
               <ul className="space-y-4">
                 {requests.map((req) => (
                   <li key={req.id} className="rounded-3xl border-2 border-teal-input bg-white p-5 shadow-card animate-fade-up">
@@ -1757,7 +2501,7 @@ function RiderMode({
                       </span>
                       <span className="text-right">
                         <span className="tnum block text-lg font-bold text-teal">{formatKobo(req.payKobo)}</span>
-                        <span className="block text-xs text-muted-light">You earn</span>
+                        <span className="block text-xs text-muted-light">Example pay</span>
                       </span>
                     </div>
                     <div className="mt-4 space-y-2.5 text-sm">
@@ -1805,11 +2549,12 @@ function RiderMode({
                   </li>
                 ))}
               </ul>
+              </>
             )}
           </div>
         )}
 
-        {tab === "requests" && active && (
+        {tab === "requests" && active && !realActive && (
           <div className="mt-5 animate-fade-up">
             <div className="overflow-hidden rounded-3xl border-2 border-teal-input">
               <AbujaMap pickup={active.pickup} dropoff={active.dropoff} progress={step < 2 ? 0.08 : step === 2 ? 0.55 : 0.96} className="h-[220px] w-full" />
@@ -1865,6 +2610,230 @@ function RiderMode({
               >
                 I have a problem with this job
               </button>
+            </div>
+          </div>
+        )}
+
+        {tab === "requests" && realActive && (
+          <div className="mt-5 animate-fade-up">
+            <div className="overflow-hidden rounded-3xl border-2 border-teal-input">
+              <AbujaMap
+                pickup={realActive.pickup_address}
+                dropoff={realActive.dropoff_address}
+                progress={progressForDelivery(realActive)}
+                className="h-[220px] w-full"
+              />
+            </div>
+            <div className="mt-4 rounded-3xl bg-teal-soft p-5">
+              <p className="text-sm font-bold text-teal">
+                Active job · {realActive.id.slice(0, 8).toUpperCase()}
+              </p>
+              <h2 className="mt-1 text-lg font-bold">
+                {realActive.status === "assigned" && !realActive.arrived_pickup_at
+                  ? "Go to pickup"
+                  : realActive.status === "assigned"
+                    ? "Confirm pickup"
+                    : realActive.status === "picked_up"
+                      ? "Parcel picked up"
+                      : "Deliver the parcel"}
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-muted-light">
+                {realActive.status === "assigned" && !realActive.arrived_pickup_at
+                  ? `Pick up from ${realActive.pickup_address}. Tap below when you arrive, then ask the sender for the pickup code.`
+                  : realActive.status === "assigned"
+                    ? "Ask the sender for the pickup code. Only take the parcel after the code matches."
+                    : realActive.status === "picked_up"
+                      ? `Take it to ${realActive.dropoff_address}. Receiver: ${realActive.receiver_name}.`
+                      : `Ask ${realActive.receiver_name} for their receiver code. Only hand over the parcel after the code matches.`}
+              </p>
+              <dl className="mt-4 space-y-2 text-sm">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted-light">Parcel</dt>
+                  <dd className="font-semibold">
+                    {packageLabel(realActive.package_type)}
+                    {realActive.quantity > 1 ? ` · ${realActive.quantity} items` : ""}
+                    {realActive.fragile ? " · Fragile" : ""}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted-light">Pickup</dt>
+                  <dd className="text-right font-semibold">{realActive.pickup_address}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted-light">Drop off</dt>
+                  <dd className="text-right font-semibold">{realActive.dropoff_address}</dd>
+                </div>
+                {realActive.gate_instruction && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-light">Gate instruction</dt>
+                    <dd className="text-right font-semibold">{realActive.gate_instruction}</dd>
+                  </div>
+                )}
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted-light">Delivery total</dt>
+                  <dd className="tnum font-bold text-teal">{formatKobo(realActive.total_kobo)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted-light">Payment</dt>
+                  <dd className="font-semibold">
+                    {realActive.who_pays === "receiver" ? "Receiver pays" : "Sender pays"} ·{" "}
+                    {realActive.payment_method === "cash_on_delivery"
+                      ? "Cash on delivery"
+                      : realActive.payment_method === "card"
+                        ? "Card"
+                        : "Transfer"}
+                  </dd>
+                </div>
+                {realActive.payment_method === "cash_on_delivery" &&
+                  realActive.who_pays === "receiver" && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-light">Collect cash</dt>
+                      <dd className="tnum font-bold">{formatKobo(realActive.total_kobo)}</dd>
+                    </div>
+                  )}
+              </dl>
+
+              {(realActive.status === "assigned" && realActive.arrived_pickup_at) ||
+              realActive.status === "in_transit" ? (
+                <div className="mt-5">
+                  <label className="label" htmlFor="real-rider-code">
+                    Enter the 4-digit {realActive.status === "in_transit" ? "receiver" : "pickup"} code
+                  </label>
+                  <input
+                    id="real-rider-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="0000"
+                    className="input-field tnum text-center text-[26px] font-bold tracking-[0.35em]"
+                    aria-invalid={Boolean(codeError)}
+                  />
+                  {codeError && <p role="alert" className="field-error">{codeError}</p>}
+                </div>
+              ) : codeError ? (
+                <p role="alert" className="field-error mt-4">{codeError}</p>
+              ) : null}
+
+              {realActive.status === "assigned" && !realActive.arrived_pickup_at && (
+                <button
+                  type="button"
+                  className="btn-primary mt-5"
+                  disabled={actionBusy}
+                  onClick={() =>
+                    void realAction(
+                      () => arriveAtPickup(realActive.id),
+                      "Arrival saved. Ask the sender for the pickup code."
+                    )
+                  }
+                >
+                  {actionBusy ? "Saving…" : "I have arrived"}
+                </button>
+              )}
+              {realActive.status === "assigned" && realActive.arrived_pickup_at && (
+                <button
+                  type="button"
+                  className="btn-primary mt-5"
+                  disabled={actionBusy || code.length !== 4}
+                  onClick={() =>
+                    void realAction(
+                      () => pickupDelivery(realActive.id, code),
+                      "Pickup confirmed. Tap “I am on my way” when you leave."
+                    )
+                  }
+                >
+                  {actionBusy ? "Checking code…" : "Confirm pickup"}
+                </button>
+              )}
+              {realActive.status === "picked_up" && (
+                <button
+                  type="button"
+                  className="btn-primary mt-5"
+                  disabled={actionBusy}
+                  onClick={() =>
+                    void realAction(
+                      () => startTransit(realActive.id),
+                      "On your way. The customer can see the parcel has left pickup."
+                    )
+                  }
+                >
+                  {actionBusy ? "Saving…" : "I am on my way"}
+                </button>
+              )}
+              {realActive.status === "in_transit" && (
+                <button
+                  type="button"
+                  className="btn-primary mt-5"
+                  disabled={actionBusy || code.length !== 4}
+                  onClick={() =>
+                    void realAction(() => completeDelivery(realActive.id, code))
+                  }
+                >
+                  {actionBusy ? "Checking code…" : "Complete delivery"}
+                </button>
+              )}
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <a
+                  href={`tel:${realActive.receiver_phone.replace(/\s/g, "")}`}
+                  className="btn-secondary"
+                >
+                  <Phone size={20} weight="bold" aria-hidden /> Call receiver
+                </a>
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${
+                    realActive.status === "assigned"
+                      ? `${realActive.pickup_lat},${realActive.pickup_lng}`
+                      : `${realActive.dropoff_lat},${realActive.dropoff_lng}`
+                  }`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-secondary"
+                >
+                  <NavigationArrow size={20} weight="bold" aria-hidden /> Navigate
+                </a>
+              </div>
+
+              {realActive.status === "assigned" ? (
+                <button
+                  type="button"
+                  className="mt-3 min-h-[48px] w-full text-sm font-semibold text-danger-light underline underline-offset-4 disabled:opacity-50"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Drop this job? It will go back to available requests for another rider."
+                      )
+                    ) {
+                      void realAction(() =>
+                        cancelDelivery(realActive.id, "Rider could not do this job")
+                      );
+                    }
+                  }}
+                >
+                  I cannot do this job
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="mt-3 min-h-[48px] w-full text-sm font-semibold text-danger-light underline underline-offset-4 disabled:opacity-50"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Report a problem and close this delivery as failed? Only do this if you cannot complete it."
+                      )
+                    ) {
+                      void realAction(
+                        () => failDelivery(realActive.id, "Rider reported a problem in the app"),
+                        "Delivery marked as failed. Support will follow up with the customer."
+                      );
+                    }
+                  }}
+                >
+                  I have a problem with this job
+                </button>
+              )}
             </div>
           </div>
         )}

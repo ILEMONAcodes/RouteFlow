@@ -29,6 +29,7 @@ class DeliveryStatus(str, enum.Enum):
 class DeliveryEventType(str, enum.Enum):
     CREATED = "created"
     ASSIGNED = "assigned"
+    RELEASED = "released"
     ARRIVED_PICKUP = "arrived_pickup"
     PICKED_UP = "picked_up"
     IN_TRANSIT = "in_transit"
