@@ -3,15 +3,38 @@
 import { AREAS, findArea } from "@/lib/mock/dispatch";
 
 /**
- * Stylized Abuja map for the prototype. It stands in for MapLibre/Google
- * behind the existing MapProvider interface until live tiles and rider
- * positions are wired to the API. No API key, works offline, cheap to render.
+ * Stylized Abuja map. It stands in for real map tiles until a maps
+ * provider is wired in. Live rider positions are projected onto it with
+ * inverse-distance weighting from the known areas, so the marker is
+ * exact at an area centre and smooth between them — approximate, like
+ * the map itself, and labelled as live only when a real position exists.
  */
+export function projectLatLng(lat: number, lng: number): { x: number; y: number } {
+  let weightSum = 0;
+  let x = 0;
+  let y = 0;
+  for (const area of AREAS) {
+    // Scale longitude degrees to latitude degrees at Abuja's latitude.
+    const dLat = lat - area.lat;
+    const dLng = (lng - area.lng) * 0.988;
+    const distanceSq = dLat * dLat + dLng * dLng;
+    if (distanceSq < 1e-10) return { x: area.mapX, y: area.mapY };
+    const weight = 1 / distanceSq;
+    weightSum += weight;
+    x += area.mapX * weight;
+    y += area.mapY * weight;
+  }
+  return {
+    x: Math.min(388, Math.max(12, x / weightSum)),
+    y: Math.min(308, Math.max(12, y / weightSum)),
+  };
+}
 export function AbujaMap({
   pickup,
   dropoff,
   showRoute = true,
   progress,
+  riderLatLng,
   radar = false,
   nearbyRiders = true,
   className = "",
@@ -20,8 +43,14 @@ export function AbujaMap({
   pickup: string;
   dropoff: string;
   showRoute?: boolean;
-  /** 0..1 rider position along the route. Omit to hide the rider marker. */
+  /**
+   * 0..1 rider position along the route, for labelled example states
+   * only. Real deliveries pass riderLatLng; omit both to hide the marker
+   * rather than faking a position.
+   */
   progress?: number;
+  /** Real rider GPS position; takes precedence over progress. */
+  riderLatLng?: { lat: number; lng: number } | null;
   radar?: boolean;
   nearbyRiders?: boolean;
   className?: string;
@@ -34,7 +63,9 @@ export function AbujaMap({
   const route = `M ${a.mapX} ${a.mapY} Q ${mx} ${my} ${b.mapX} ${b.mapY}`;
 
   let rider: { x: number; y: number } | null = null;
-  if (progress !== undefined) {
+  if (riderLatLng) {
+    rider = projectLatLng(riderLatLng.lat, riderLatLng.lng);
+  } else if (progress !== undefined) {
     const t = Math.min(1, Math.max(0, progress));
     const x = (1 - t) * (1 - t) * a.mapX + 2 * (1 - t) * t * mx + t * t * b.mapX;
     const y = (1 - t) * (1 - t) * a.mapY + 2 * (1 - t) * t * my + t * t * b.mapY;

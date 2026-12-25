@@ -55,3 +55,5 @@ build/
 *.pem
 .vercel
 .netlify
+# Local photo storage (development only)
+apps/api/uploads/

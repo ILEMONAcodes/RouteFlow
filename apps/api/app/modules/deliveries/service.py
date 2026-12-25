@@ -4,14 +4,23 @@ import math
 import secrets
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
-from uuid import UUID
+from typing import Any, NamedTuple
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.events import DeliveryEventBus, get_event_bus
+from app.core.storage import (
+    FileStorage,
+    LocalFileStorage,
+    StorageError,
+    get_storage,
+    is_photo_key,
+    photo_kind_of,
+)
 from app.models import (
     CourierProfile,
     CourierStatus,
@@ -37,6 +46,7 @@ from app.modules.deliveries.schemas import (
     DeliveryResponse,
     FailDeliveryRequest,
 )
+from app.modules.live.service import ACTIVE_LOCATION_STATUSES, get_courier_location
 from app.modules.pricing.service import PricingService
 
 settings = get_settings()
@@ -68,6 +78,39 @@ ACTIVE_STATUSES = [
 
 CODE_MAX_ATTEMPTS = 5
 CODE_ATTEMPT_WINDOW_SECONDS = 3600
+
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+class PhotoData(NamedTuple):
+    """One uploaded photo: raw bytes plus the declared content type.
+
+    Both are validated against each other before anything is stored.
+    """
+
+    data: bytes
+    content_type: str | None
+PHOTO_KINDS = ("parcel", "pickup", "proof")
+_WEBP_HEADER_BYTES = 12  # "RIFF" + size + "WEBP"
+
+# Content type -> (extension, magic-byte check). Both the declared type
+# and the actual bytes must agree; a renamed file is rejected.
+_IMAGE_TYPES = {
+    "image/jpeg": ("jpg", lambda b: b[:3] == b"\xff\xd8\xff"),
+    "image/jpg": ("jpg", lambda b: b[:3] == b"\xff\xd8\xff"),
+    "image/png": ("png", lambda b: b[:8] == b"\x89PNG\r\n\x1a\n"),
+    "image/webp": (
+        "webp",
+        lambda b: len(b) >= _WEBP_HEADER_BYTES
+        and b[:4] == b"RIFF"
+        and b[8:_WEBP_HEADER_BYTES] == b"WEBP",
+    ),
+}
+_EXTENSION_CONTENT_TYPES = {
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
 
 
 class DeliveryError(ValueError):
@@ -108,10 +151,32 @@ def _total_kobo(delivery: Delivery) -> int:
 
 
 class DeliveryService:
-    def __init__(self, db: AsyncSession, redis_client: Any = None):
+    def __init__(
+        self,
+        db: AsyncSession,
+        redis_client: Any = None,
+        storage: FileStorage | None = None,
+        bus: DeliveryEventBus | None = None,
+    ):
         self.db = db
         self.pricing = PricingService(db)
         self._redis_client = redis_client
+        self._storage = storage
+        self.bus = bus or get_event_bus()
+
+    @property
+    def storage(self) -> FileStorage:
+        if self._storage is None:
+            self._storage = get_storage()
+        return self._storage
+
+    async def _publish_status(
+        self, delivery: Delivery, event: str | None = None
+    ) -> None:
+        # Live events are hints; a bus/Redis failure must never fail the
+        # delivery transition itself. Clients also safety-poll.
+        with contextlib.suppress(Exception):
+            await self.bus.publish_status(delivery.id, delivery.status.value, event)
 
     def _redis(self) -> Any:
         if self._redis_client is not None:
@@ -182,7 +247,7 @@ class DeliveryService:
             receiver_name=data.receiver_name,
             receiver_phone=data.receiver_phone,
             gate_instruction=data.gate_instruction,
-            pickup_photo_url=data.pickup_photo_url,
+            pickup_photo_url=None,
             who_pays=WhoPays(data.who_pays),
             payment_method=PaymentMethod(data.payment_method),
             pickup_lat=Decimal(str(data.pickup_lat)),
@@ -209,6 +274,7 @@ class DeliveryService:
             await self._store_idempotency(customer_id, idempotency_key, delivery.id)
 
         await self._start_matching(delivery)
+        await self._publish_status(delivery, "created")
         return await self._build_response(delivery, "customer", customer_id)
 
     # -- read ------------------------------------------------------------
@@ -373,6 +439,7 @@ class DeliveryService:
             await self._log_event(
                 delivery.id, DeliveryEventType.ARRIVED_PICKUP, "courier", courier_id
             )
+            await self._publish_status(delivery, "arrived_pickup")
         return await self._build_response(delivery, "courier", courier_id)
 
     async def pickup_delivery(
@@ -383,6 +450,10 @@ class DeliveryService:
             raise DeliveryConflictError("This delivery is not waiting for pickup any more.")
         # Arrive is its own step in the UI, but pickup is not hard-blocked
         # when a rider forgets to tap it; the code is the real gate.
+        if photo_kind_of(delivery.pickup_photo_url) != "pickup":
+            raise DeliveryConflictError(
+                "Take a pickup photo first, then enter the pickup code."
+            )
         await self._verify_code(delivery, "pickup", delivery.pickup_code, data.code)
         delivery.pickup_code_verified_at = datetime.now(UTC)
         await self._log_event(
@@ -408,11 +479,12 @@ class DeliveryService:
             raise DeliveryConflictError("Tap “I am on my way” before completing this delivery.")
         if delivery.status != DeliveryStatus.IN_TRANSIT:
             raise DeliveryConflictError("This delivery is not on its way any more.")
+        if photo_kind_of(delivery.proof_photo_url) != "proof":
+            raise DeliveryConflictError(
+                "Take a delivery photo before completing."
+            )
         await self._verify_code(delivery, "receiver", delivery.receiver_code, data.receiver_code)
         delivery.receiver_code_verified_at = datetime.now(UTC)
-        # Photo proof upload is a later phase; never require a fake photo.
-        if data.proof_photo_url:
-            delivery.proof_photo_url = data.proof_photo_url
         await self._log_event(
             delivery.id, DeliveryEventType.RECEIVER_CODE_VERIFIED, "courier", courier_id
         )
@@ -441,6 +513,143 @@ class DeliveryService:
         delivery.failure_reason = data.reason
         delivery.failed_at = datetime.now(UTC)
         return await self._build_response(delivery, "courier", courier_id)
+
+
+    # -- photos ----------------------------------------------------------
+
+    @staticmethod
+    def _check_photo_permission(
+        delivery: Delivery, user_id: UUID, user_role: str, kind: str
+    ) -> None:
+        """Who may upload which photo, and when. Wrong owner reads as
+        not-found so delivery ids cannot be probed."""
+        if kind == "parcel":
+            if user_role != "customer" or delivery.customer_id != user_id:
+                raise DeliveryNotFoundError("We could not find that delivery.")
+            if delivery.status not in (
+                DeliveryStatus.REQUESTED,
+                DeliveryStatus.ASSIGNED,
+            ):
+                raise DeliveryConflictError(
+                    "The parcel has already been picked up, "
+                    "so its photo can no longer be changed."
+                )
+            return
+        if user_role != "courier" or delivery.courier_id != user_id:
+            raise DeliveryNotFoundError(
+                "We could not find that delivery on your account."
+            )
+        if kind == "pickup" and delivery.status != DeliveryStatus.ASSIGNED:
+            raise DeliveryConflictError(
+                "Take the pickup photo when you arrive, before confirming pickup."
+            )
+        if kind == "proof" and delivery.status != DeliveryStatus.IN_TRANSIT:
+            raise DeliveryConflictError(
+                "Take the delivery photo when you arrive, "
+                "before entering the receiver code."
+            )
+
+    async def upload_photo(
+        self,
+        delivery_id: UUID,
+        user_id: UUID,
+        user_role: str,
+        kind: str,
+        photo: PhotoData,
+    ) -> DeliveryResponse:
+        """Store a parcel / pickup / proof photo for a delivery.
+
+        - parcel: customer owner, before pickup (optional, helps rider).
+        - pickup: assigned courier, while assigned. Required to pick up.
+        - proof: assigned courier, while in transit. Required to complete.
+        """
+        if kind not in PHOTO_KINDS:
+            raise DeliveryError("Choose a parcel, pickup, or delivery photo.")
+        delivery = await self.db.get(Delivery, delivery_id)
+        if not delivery:
+            raise DeliveryNotFoundError("We could not find that delivery.")
+        await self._maybe_expire(delivery)
+
+        self._check_photo_permission(delivery, user_id, user_role, kind)
+
+        extension, normalized_type = self._validate_image(
+            photo.data, photo.content_type
+        )
+        key = f"deliveries/{delivery.id}/{kind}/{uuid4().hex}.{extension}"
+        try:
+            self.storage.put(key, photo.data, normalized_type)
+        except StorageError as error:
+            raise DeliveryError(str(error)) from error
+
+        if kind == "proof":
+            old_key = delivery.proof_photo_url
+            delivery.proof_photo_url = key
+        else:
+            # Parcel and pickup photos share the pickup column; the
+            # rider's pickup photo replaces the customer's parcel photo
+            # as the receipt's pickup proof.
+            old_key = delivery.pickup_photo_url
+            delivery.pickup_photo_url = key
+        if old_key and old_key != key and is_photo_key(old_key):
+            with contextlib.suppress(Exception):
+                self.storage.delete(old_key)
+        await self.db.flush()
+        await self._log_event(
+            delivery.id,
+            DeliveryEventType.PHOTO_UPLOADED,
+            user_role,
+            user_id,
+            {"kind": kind},
+        )
+        await self._publish_status(delivery, "photo_uploaded")
+        return await self._build_response(delivery, user_role, user_id)
+
+    @staticmethod
+    def _validate_image(data: bytes, content_type: str | None) -> tuple[str, str]:
+        if not data:
+            raise DeliveryError("That photo was empty. Take it again and retry.")
+        if len(data) > MAX_PHOTO_BYTES:
+            raise DeliveryError(
+                "That photo is too large. Keep it under 5 MB and try again."
+            )
+        declared = (content_type or "").split(";")[0].strip().lower()
+        entry = _IMAGE_TYPES.get(declared)
+        if entry is None:
+            raise DeliveryError("Use a JPEG, PNG, or WebP photo.")
+        extension, magic_matches = entry
+        if not magic_matches(data):
+            raise DeliveryError(
+                "That file does not look like the photo it claims to be. "
+                "Take the photo again and retry."
+            )
+        return extension, _EXTENSION_CONTENT_TYPES[extension]
+
+    async def get_photo_file(
+        self, key: str, user_id: UUID, user_role: str
+    ) -> tuple[bytes, str]:
+        """Read a locally stored photo after an ownership check.
+
+        With S3 configured, responses carry presigned URLs instead and
+        this endpoint has nothing to serve.
+        """
+        if not is_photo_key(key):
+            raise DeliveryNotFoundError("We could not find that photo.")
+        delivery = None
+        for column in (Delivery.pickup_photo_url, Delivery.proof_photo_url):
+            result = await self.db.execute(select(Delivery).where(column == key))
+            delivery = result.scalars().first()
+            if delivery:
+                break
+        if not delivery:
+            raise DeliveryNotFoundError("We could not find that photo.")
+        self._check_viewer(delivery, user_id, user_role)
+        storage = self.storage
+        if not isinstance(storage, LocalFileStorage):
+            raise DeliveryNotFoundError("We could not find that photo.")
+        try:
+            return storage.read(key)
+        except StorageError as error:
+            raise DeliveryNotFoundError("We could not find that photo.") from error
 
     # -- matching / expiry -----------------------------------------------
 
@@ -505,6 +714,7 @@ class DeliveryService:
             courier_id,
             {"reason": reason},
         )
+        await self._publish_status(delivery, "released")
 
     async def _get_nearby_couriers(
         self, lat: Decimal, lng: Decimal, radius_km: float
@@ -681,6 +891,7 @@ class DeliveryService:
             DeliveryStatus.FAILED: DeliveryEventType.FAILED,
         }.get(new_status, DeliveryEventType.CREATED)
         await self._log_event(delivery.id, event_type, actor_role, actor_id, metadata)
+        await self._publish_status(delivery, event_type.value)
 
     async def _log_event(
         self,
@@ -788,6 +999,26 @@ class DeliveryService:
         # person; the API never hands them to a courier or an admin.
         show_codes = viewer_role == "customer" and delivery.customer_id == viewer_id
 
+        # Photo columns hold storage keys, never public URLs. Hand out a
+        # short-lived signed URL (S3) or the authenticated local file
+        # path. Anything that is not one of our keys is not exposed.
+        def photo_url(key: str | None) -> str | None:
+            if not is_photo_key(key):
+                return None
+            try:
+                return self.storage.url_for(key)  # type: ignore[arg-type]
+            except StorageError:
+                return None
+
+        # Live rider position only while the job is active, and only to
+        # viewers who already passed the ownership check for this
+        # delivery (customer owner, assigned courier, admin).
+        courier_location = None
+        if delivery.courier_id and delivery.status in ACTIVE_LOCATION_STATUSES:
+            courier_location = await get_courier_location(
+                self.db, self._redis(), delivery.courier_id
+            )
+
         return DeliveryResponse(
             id=str(delivery.id),
             status=delivery.status.value,
@@ -800,8 +1031,8 @@ class DeliveryService:
             receiver_name=delivery.receiver_name,
             receiver_phone=delivery.receiver_phone,
             gate_instruction=delivery.gate_instruction,
-            pickup_photo_url=delivery.pickup_photo_url,
-            proof_photo_url=delivery.proof_photo_url,
+            pickup_photo_url=photo_url(delivery.pickup_photo_url),
+            proof_photo_url=photo_url(delivery.proof_photo_url),
             who_pays=delivery.who_pays.value,
             payment_method=delivery.payment_method.value,
             pickup_lat=float(delivery.pickup_lat),
@@ -833,4 +1064,5 @@ class DeliveryService:
             cancelled_by_role=delivery.cancelled_by_role,
             courier=courier_info,
             vehicle=vehicle_info,
+            courier_location=courier_location,
         )

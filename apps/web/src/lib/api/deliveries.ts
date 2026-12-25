@@ -19,6 +19,14 @@ export interface DeliveryCourier {
   total_deliveries: number;
 }
 
+export interface CourierLocation {
+  lat: number;
+  lng: number;
+  heading: number | null;
+  accuracy: number | null;
+  updated_at: string;
+}
+
 export interface DeliveryVehicle {
   plate_number: string;
   make: string;
@@ -72,6 +80,15 @@ export interface Delivery {
   failure_reason: string | null;
   courier: DeliveryCourier | null;
   vehicle: DeliveryVehicle | null;
+  /** Fresh rider position while active; null when none is known. */
+  courier_location: CourierLocation | null;
+}
+
+export type DeliveryPhotoKind = "parcel" | "pickup" | "proof";
+
+/** True when a photo URL is one of our uploaded keys of this kind. */
+export function hasPhotoKind(url: string | null, kind: DeliveryPhotoKind): boolean {
+  return Boolean(url && url.includes(`/deliveries/`) && url.includes(`/${kind}/`));
 }
 
 /** What a rider sees before accepting: no receiver phone, gate, or codes. */
@@ -252,4 +269,82 @@ const PACKAGE_LABELS: Record<string, string> = {
 
 export function packageLabel(packageType: string): string {
   return PACKAGE_LABELS[packageType] ?? "Parcel";
+}
+
+/**
+ * Downscale a camera photo before upload: weak networks and the 5 MB
+ * server limit both matter. Falls back to the original file when the
+ * browser cannot decode/resize it (the server still validates type
+ * and size and rejects plainly).
+ */
+export async function preparePhotoForUpload(file: File): Promise<Blob> {
+  const MAX_DIMENSION = 1600;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_DIMENSION / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size <= 1024 * 1024) return file;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) return file;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.82)
+    );
+    return blob ?? file;
+  } catch {
+    return file;
+  }
+}
+
+/** Upload a parcel (customer), pickup, or proof (rider) photo. */
+export async function uploadDeliveryPhoto(
+  id: string,
+  kind: DeliveryPhotoKind,
+  file: File
+): Promise<Delivery> {
+  const prepared = await preparePhotoForUpload(file);
+  const form = new FormData();
+  form.append("kind", kind);
+  form.append(
+    "file",
+    prepared,
+    prepared.type === "image/png"
+      ? "photo.png"
+      : prepared.type === "image/webp"
+        ? "photo.webp"
+        : "photo.jpg"
+  );
+  return deliveryRequest<Delivery>(`/v1/deliveries/${id}/photos`, {
+    method: "POST",
+    body: form,
+    timeoutMs: 60000,
+  });
+}
+
+export interface LocationSendResult {
+  accepted: boolean;
+  throttled: boolean;
+  delivery_id: string | null;
+}
+
+/** REST fallback for rider location when the WebSocket is down. */
+export function sendCourierLocation(position: {
+  lat: number;
+  lng: number;
+  heading?: number | null;
+  accuracy?: number | null;
+}): Promise<LocationSendResult> {
+  return deliveryRequest<LocationSendResult>("/v1/couriers/location", {
+    method: "POST",
+    body: {
+      lat: position.lat,
+      lng: position.lng,
+      ...(position.heading != null ? { heading: position.heading } : {}),
+      ...(position.accuracy != null ? { accuracy: position.accuracy } : {}),
+    },
+    timeoutMs: 8000,
+  });
 }

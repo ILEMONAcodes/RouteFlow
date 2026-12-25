@@ -89,7 +89,8 @@ export class AuthApiError extends Error {
   }
 }
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+const API_URL = API_BASE_URL;
 
 // Access token lives in memory only. The refresh token is an httpOnly
 // cookie the browser sends automatically; nothing auth-related is stored
@@ -98,6 +99,18 @@ let accessToken: string | null = null;
 
 export function hasAccessToken(): boolean {
   return accessToken !== null;
+}
+
+/** Current in-memory access token, for the WebSocket auth message. */
+export function getAccessToken(): string | null {
+  return accessToken;
+}
+
+/** Access token, silently refreshing from the cookie when needed. */
+export async function ensureAccessToken(): Promise<string | null> {
+  if (accessToken) return accessToken;
+  const refreshed = await refreshSession().catch(() => null);
+  return refreshed ? accessToken : null;
 }
 
 function clearAccessToken(): void {
@@ -140,17 +153,21 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method,
       credentials: "include",
       headers: {
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        // FormData sets its own multipart Content-Type with boundary.
+        ...(body !== undefined && !isFormData
+          ? { "Content-Type": "application/json" }
+          : {}),
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
         ...headers,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
       signal: controller.signal,
     });
   } catch {
@@ -177,6 +194,36 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     );
   }
   return parsed as T;
+}
+
+/**
+ * Fetch a private file (local-storage delivery photo) with auth.
+ * S3 photos arrive as presigned https URLs and do not need this.
+ */
+export async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
+  const attempt = async (): Promise<Response> =>
+    fetch(`${API_URL}${path}`, {
+      credentials: "include",
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    });
+  let response: Response;
+  try {
+    response = await attempt();
+    if (response.status === 401 && accessToken) {
+      const refreshed = await refreshSession().catch(() => null);
+      if (refreshed) response = await attempt();
+    }
+  } catch {
+    throw new AuthApiError("offline", OFFLINE_MESSAGE);
+  }
+  if (!response.ok) {
+    throw new AuthApiError(
+      response.status === 401 ? "unauthorized" : "server",
+      "That photo could not be loaded.",
+      response.status
+    );
+  }
+  return response.blob();
 }
 
 export async function requestOtp(phone: string, role: AuthRole): Promise<void> {
