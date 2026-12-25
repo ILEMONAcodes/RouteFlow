@@ -39,6 +39,18 @@ import { Logo, LogoMark } from "@/components/Logo";
 import { AbujaMap } from "@/components/AbujaMap";
 import { formatKobo } from "@/lib/money";
 import { useLiveQuote } from "@/lib/api/useLiveQuote";
+import AuthFlow from "@/features/dispatch/AuthFlow";
+import {
+  formatNigerianPhone,
+  getCourierProfile,
+  getMe,
+  logout,
+  refreshSession,
+  setCourierAvailability,
+  type AuthRole,
+  type AuthUser,
+  type CourierProfile,
+} from "@/lib/api/auth";
 import {
   ITEM_TYPES,
   LANDMARKS,
@@ -221,6 +233,72 @@ export default function DispatchApp() {
   const [progress, setProgress] = useState(0);
   const [rating, setRating] = useState(0);
 
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [courierProfile, setCourierProfile] = useState<CourierProfile | null>(null);
+  const [authOpen, setAuthOpen] = useState<{ role: AuthRole; returnTo: Stage | "rider" } | null>(null);
+
+  // Restore the session from the httpOnly refresh cookie. Signed-out and
+  // API-offline both land in guest browsing; nothing blocks on this.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const tokens = await refreshSession();
+        if (!tokens || cancelled) return;
+        const me = await getMe();
+        if (cancelled) return;
+        setUser(me);
+        if (me.role === "courier") {
+          setCourierProfile(await getCourierProfile().catch(() => null));
+          if (!cancelled) setMode("rider");
+        }
+      } catch {
+        // Guest browsing still works when the API is unreachable.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const openAuth = (role: AuthRole, returnTo: Stage | "rider") =>
+    setAuthOpen({ role, returnTo });
+
+  const handleAuthComplete = (signedIn: AuthUser, profile: CourierProfile | null) => {
+    setUser(signedIn);
+    setCourierProfile(profile);
+    const returnTo = authOpen?.returnTo ?? "home";
+    setAuthOpen(null);
+    if (signedIn.role === "courier") {
+      setMode("rider");
+      setToast(
+        profile?.status === "approved"
+          ? "Welcome back. You can go online when you are ready."
+          : "You are signed in. Your rider account is waiting for approval."
+      );
+      return;
+    }
+    setMode("customer");
+    if (returnTo === "summary") {
+      setStage("summary");
+      setToast("You are signed in. Check the details and request your rider.");
+    } else {
+      setStage("home");
+      setTab("home");
+      setToast(`Welcome${signedIn.full_name ? `, ${signedIn.full_name}` : ""}.`);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logout();
+    setUser(null);
+    setCourierProfile(null);
+    setMode("customer");
+    setStage("onboarding");
+    setTab("home");
+    setToast("You have signed out.");
+  };
+
   const liveQuote = useLiveQuote({
     pickup,
     dropoff,
@@ -298,6 +376,15 @@ export default function DispatchApp() {
   };
 
   const requestRider = () => {
+    if (!user) {
+      // Booking details stay in state; sign-in returns to this summary.
+      openAuth("customer", "summary");
+      return;
+    }
+    if (user.role !== "customer") {
+      setToast("You are signed in as a rider. Sign out first to book as a customer.");
+      return;
+    }
     setProgress(0);
     setRating(0);
     setStage("finding");
@@ -324,8 +411,9 @@ export default function DispatchApp() {
         </h1>
         <p className="mt-4 text-base leading-relaxed text-muted-light">
           Book a rider in a few taps, see the price first, and follow your parcel
-          from pickup to proof of delivery. This is the phase 1 prototype with
-          example data.
+          from pickup to proof of delivery. Sign-in and prices connect to
+          the API when it is running; jobs shown are examples until matching
+          is wired in.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
           <button
@@ -378,11 +466,22 @@ export default function DispatchApp() {
           </div>
         )}
 
-        {mode === "rider" ? (
+        {authOpen ? (
+          <AuthFlow
+            initialRole={authOpen.role}
+            onClose={() => setAuthOpen(null)}
+            onComplete={handleAuthComplete}
+          />
+        ) : mode === "rider" ? (
           <RiderMode
             onExit={() => setMode("customer")}
             showToast={setToast}
             vehicleIcon={vehicleIcon}
+            user={user}
+            courierProfile={courierProfile}
+            onSignIn={() => openAuth("courier", "rider")}
+            onSignOut={handleSignOut}
+            onProfileChange={setCourierProfile}
           />
         ) : stage === "onboarding" ? (
           <section className="relative flex flex-1 flex-col overflow-hidden bg-teal-deep">
@@ -444,10 +543,7 @@ export default function DispatchApp() {
                 <button
                   type="button"
                   className="min-h-[44px] font-bold text-white underline underline-offset-4"
-                  onClick={() => {
-                    setStage("home");
-                    setToast("Welcome back. This prototype signs you in as Adaeze Pharmacy.");
-                  }}
+                  onClick={() => (user ? setStage("home") : openAuth("customer", "home"))}
                 >
                   Sign in
                 </button>
@@ -462,8 +558,10 @@ export default function DispatchApp() {
                   <header className="flex items-start justify-between gap-3">
                     <div>
                       <Logo size={34} />
-                      <p className="mt-5 text-sm text-muted-light">Welcome back,</p>
-                      <h1 className="text-xl font-bold tracking-tight">Adaeze Pharmacy</h1>
+                      <p className="mt-5 text-sm text-muted-light">{user ? "Welcome back," : "Welcome,"}</p>
+                      <h1 className="text-xl font-bold tracking-tight">
+                        {user ? user.full_name || "RouteFlow customer" : "Guest"}
+                      </h1>
                       <p className="mt-1 flex items-center gap-1 text-sm text-muted-light">
                         <MapPin size={16} weight="fill" className="text-teal" aria-hidden />
                         Wuse, Abuja
@@ -480,7 +578,9 @@ export default function DispatchApp() {
                         <span aria-hidden className="absolute right-3 top-3 h-2.5 w-2.5 rounded-full bg-danger-light ring-2 ring-white" />
                       </button>
                       <span aria-hidden className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-mint text-sm font-bold text-teal-deep">
-                        AP
+                        {user?.full_name
+                          ? user.full_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()
+                          : "G"}
                       </span>
                     </div>
                   </header>
@@ -667,13 +767,32 @@ export default function DispatchApp() {
               {tab === "account" && (
                 <div className="animate-fade-up">
                   <h1 className="text-xl font-bold">Account</h1>
-                  <div className="mt-5 flex items-center gap-4 rounded-3xl bg-teal-soft p-5">
-                    <span className="flex h-14 w-14 items-center justify-center rounded-full bg-teal text-base font-bold text-white">AP</span>
-                    <span>
-                      <span className="block font-bold">Adaeze Pharmacy</span>
-                      <span className="block text-sm text-muted-light">Wuse, Abuja · 0803 555 0142</span>
-                    </span>
-                  </div>
+                  {user ? (
+                    <div className="mt-5 flex items-center gap-4 rounded-3xl bg-teal-soft p-5">
+                      <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-teal text-base font-bold text-white">
+                        {user.full_name
+                          ? user.full_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()
+                          : "RF"}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate font-bold">{user.full_name || "RouteFlow customer"}</span>
+                        <span className="tnum block text-sm text-muted-light">
+                          {formatNigerianPhone(user.phone)} · {user.role === "courier" ? "Rider" : "Customer"}
+                        </span>
+                        {user.email && <span className="block truncate text-sm text-muted-light">{user.email}</span>}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mt-5 rounded-3xl bg-teal-soft p-5">
+                      <p className="font-bold">You are browsing as a guest</p>
+                      <p className="mt-1 text-sm leading-relaxed text-muted-light">
+                        Sign in with your phone number to book a rider and keep your delivery history.
+                      </p>
+                      <button type="button" className="btn-primary mt-4" onClick={() => openAuth("customer", "home")}>
+                        Sign in with phone number
+                      </button>
+                    </div>
+                  )}
                   <ul className="mt-5 space-y-2">
                     {[
                       { icon: MapPin, label: "Saved places", note: "Shop, home, and frequent receivers" },
@@ -699,16 +818,11 @@ export default function DispatchApp() {
                   <Link href="/dashboard" className="btn-secondary mt-5">
                     Open desktop dashboard
                   </Link>
-                  <button
-                    type="button"
-                    className="btn-secondary mt-3"
-                    onClick={() => {
-                      setStage("onboarding");
-                      setTab("home");
-                    }}
-                  >
-                    Sign out
-                  </button>
+                  {user && (
+                    <button type="button" className="btn-secondary mt-3" onClick={handleSignOut}>
+                      Sign out
+                    </button>
+                  )}
                 </div>
               )}
             </main>
@@ -1425,13 +1539,74 @@ function RiderMode({
   onExit,
   showToast,
   vehicleIcon,
+  user,
+  courierProfile,
+  onSignIn,
+  onSignOut,
+  onProfileChange,
 }: {
   onExit: () => void;
   showToast: (msg: string) => void;
   vehicleIcon: (id: VehicleType, size?: number) => React.ReactNode;
+  user: AuthUser | null;
+  courierProfile: CourierProfile | null;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onProfileChange: (profile: CourierProfile | null) => void;
 }) {
   const [tab, setTab] = useState<RiderTab>("requests");
-  const [online, setOnline] = useState(true);
+  const [online, setOnline] = useState(courierProfile?.is_online ?? true);
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState("");
+  const isRider = user?.role === "courier";
+  const riderName = isRider ? user.full_name || "RouteFlow rider" : RIDER.name;
+  const riderPlate = courierProfile?.vehicles[0]?.plate_number ?? RIDER.plate;
+
+  useEffect(() => {
+    if (courierProfile) setOnline(courierProfile.is_online);
+  }, [courierProfile]);
+
+  const toggleOnline = async () => {
+    if (!isRider) {
+      onSignIn();
+      return;
+    }
+    if (!courierProfile) {
+      onSignIn();
+      return;
+    }
+    const next = !online;
+    setAvailabilityBusy(true);
+    setAvailabilityError("");
+    try {
+      let position: { lat: number; lng: number } | undefined;
+      if (next && "geolocation" in navigator) {
+        position = await new Promise<{ lat: number; lng: number } | undefined>((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+            () => resolve(undefined),
+            { timeout: 5000 }
+          );
+        });
+      }
+      const updated = await setCourierAvailability(next, position);
+      onProfileChange(updated);
+      setOnline(updated.is_online);
+      showToast(
+        updated.is_online
+          ? "You are online. New requests near you will appear here."
+          : "You are offline. You will not get new requests."
+      );
+    } catch (error) {
+      // Server refusal (for example still waiting for approval) is shown
+      // plainly and the toggle stays where it was.
+      setAvailabilityError(
+        error instanceof Error ? error.message : "We could not update your status. Try again."
+      );
+    } finally {
+      setAvailabilityBusy(false);
+    }
+  };
   const [requests, setRequests] = useState<RiderRequest[]>(RIDER_REQUESTS);
   const [active, setActive] = useState<RiderRequest | null>(null);
   const [step, setStep] = useState(0);
@@ -1483,22 +1658,69 @@ function RiderMode({
             <h1 className="mt-4 text-xl font-bold tracking-tight">
               {tab === "requests" ? "Available requests" : tab === "earnings" ? "Your earnings" : tab === "bookings" ? "Bookings" : "Rider profile"}
             </h1>
-            <p className="mt-1 text-sm text-muted-light">Musa Abdullahi · {RIDER.plate}</p>
+            <p className="mt-1 text-sm text-muted-light">
+              {riderName} · {riderPlate}
+              {!isRider && " · example rider"}
+            </p>
           </div>
           <button
             type="button"
             aria-pressed={online}
-            onClick={() => {
-              setOnline((v) => !v);
-              showToast(online ? "You are offline. You will not get new requests." : "You are online. New requests near Wuse will appear here.");
-            }}
-            className={`min-h-[48px] shrink-0 rounded-full px-4 text-sm font-bold transition active:scale-95 ${
+            onClick={toggleOnline}
+            disabled={availabilityBusy}
+            className={`min-h-[48px] shrink-0 rounded-full px-4 text-sm font-bold transition active:scale-95 disabled:opacity-50 ${
               online ? "bg-teal text-white" : "bg-teal-input text-ink"
             }`}
           >
-            {online ? "Online" : "Go online"}
+            {availabilityBusy ? "Updating…" : online ? "Online" : "Go online"}
           </button>
         </header>
+
+        {!isRider ? (
+          <div className="mt-5 rounded-3xl bg-teal-soft p-5">
+            <p className="font-bold">Sign in as a rider</p>
+            <p className="mt-1 text-sm leading-relaxed text-muted-light">
+              Requests below are examples. Sign in with your phone number to
+              finish rider onboarding and see your approval status.
+            </p>
+            <button type="button" className="btn-primary mt-4" onClick={onSignIn}>
+              Sign in as a rider
+            </button>
+          </div>
+        ) : !courierProfile ? (
+          <div className="mt-5 rounded-3xl bg-cream p-5">
+            <p className="font-bold text-cream-text">Finish your rider details</p>
+            <p className="mt-1 text-sm leading-relaxed text-muted-light">
+              Add your licence and vehicle details so an admin can approve you.
+              You cannot go online before that.
+            </p>
+            <button type="button" className="btn-primary mt-4" onClick={onSignIn}>
+              Add rider details
+            </button>
+          </div>
+        ) : courierProfile.status !== "approved" ? (
+          <div className="mt-5 rounded-3xl bg-cream p-5" role="status">
+            <p className="font-bold text-cream-text">
+              {courierProfile.status === "rejected"
+                ? "Your rider account was not approved"
+                : courierProfile.status === "suspended"
+                  ? "Your rider account is suspended"
+                  : "Waiting for approval"}
+            </p>
+            <p className="mt-1 text-sm leading-relaxed text-muted-light">
+              {courierProfile.status === "pending"
+                ? "An admin is checking your details and documents. You cannot go online until you are approved. Requests below are examples."
+                : "Please contact RouteFlow support so we can tell you what to do next. Requests below are examples."}
+            </p>
+          </div>
+        ) : null}
+
+        {availabilityError && (
+          <p role="alert" className="mt-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
+            <WarningCircle size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+            {availabilityError}
+          </p>
+        )}
 
         {tab === "requests" && !active && (
           <div className="mt-5 animate-fade-up">
@@ -1509,8 +1731,8 @@ function RiderMode({
                 <p className="mt-1 text-sm leading-relaxed text-muted-light">
                   Go online when you are ready. Requests near you will show here with pickup, drop-off, and pay.
                 </p>
-                <button type="button" className="btn-primary mt-5" onClick={() => setOnline(true)}>
-                  Go online
+                <button type="button" className="btn-primary mt-5" onClick={toggleOnline} disabled={availabilityBusy}>
+                  {availabilityBusy ? "Updating…" : "Go online"}
                 </button>
               </div>
             ) : requests.length === 0 ? (
@@ -1693,16 +1915,61 @@ function RiderMode({
         {tab === "profile" && (
           <div className="mt-5 animate-fade-up">
             <div className="flex items-center gap-4 rounded-3xl bg-teal-soft p-5">
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-teal font-bold text-white">{RIDER.initials}</span>
-              <span>
-                <span className="block font-bold">{RIDER.name}</span>
-                <span className="flex items-center gap-1 text-sm text-muted-light">
-                  <Star size={16} weight="fill" className="text-cream-deep" aria-hidden />
-                  {RIDER.rating} · {RIDER.completedDeliveries.toLocaleString()} deliveries
-                </span>
-                <span className="block text-sm text-muted-light">{RIDER.vehicle} · {RIDER.plate}</span>
+              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-teal font-bold text-white">
+                {isRider && user.full_name
+                  ? user.full_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()
+                  : RIDER.initials}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate font-bold">{riderName}</span>
+                {isRider ? (
+                  <>
+                    <span className="tnum block text-sm text-muted-light">{formatNigerianPhone(user.phone)}</span>
+                    <span className="block text-sm font-semibold text-teal-deep">
+                      {courierProfile
+                        ? courierProfile.status === "approved"
+                          ? "Approved rider"
+                          : courierProfile.status === "pending"
+                            ? "Waiting for approval"
+                            : `Status: ${courierProfile.status}`
+                        : "Rider details not finished"}
+                      {courierProfile?.vehicles[0]
+                        ? ` · ${courierProfile.vehicles[0].color} ${courierProfile.vehicles[0].make} ${courierProfile.vehicles[0].model} · ${courierProfile.vehicles[0].plate_number}`
+                        : ""}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex items-center gap-1 text-sm text-muted-light">
+                      <Star size={16} weight="fill" className="text-cream-deep" aria-hidden />
+                      {RIDER.rating} · {RIDER.completedDeliveries.toLocaleString()} deliveries
+                    </span>
+                    <span className="block text-sm text-muted-light">{RIDER.vehicle} · {RIDER.plate} · example profile</span>
+                  </>
+                )}
               </span>
             </div>
+            {isRider && courierProfile && (
+              <div className="mt-5">
+                <h2 className="text-base font-bold">My documents</h2>
+                {courierProfile.documents.length === 0 ? (
+                  <p className="mt-2 rounded-2xl bg-teal-input p-4 text-sm leading-relaxed text-muted-light">
+                    No documents sent yet. Photo upload is not ready, so we will
+                    ask for your licence, insurance, inspection, operating
+                    permit, courier ID, and profile photo before your first job.
+                  </p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-teal-input">
+                    {courierProfile.documents.map((doc) => (
+                      <li key={doc.id} className="flex min-h-[52px] items-center justify-between gap-3 py-3">
+                        <span className="text-sm font-semibold capitalize">{doc.document_type.replace(/_/g, " ")}</span>
+                        <span className="rounded-full bg-teal-input px-2.5 py-1 text-xs font-bold text-muted-light">{doc.status}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             <ul className="mt-5 space-y-2">
               {[
                 ["My documents", "Licence, insurance, and vehicle papers"],
@@ -1724,6 +1991,15 @@ function RiderMode({
             <button type="button" className="btn-secondary mt-5" onClick={onExit}>
               Switch to customer app
             </button>
+            {isRider ? (
+              <button type="button" className="btn-secondary mt-3" onClick={onSignOut}>
+                Sign out
+              </button>
+            ) : (
+              <button type="button" className="btn-primary mt-3" onClick={onSignIn}>
+                Sign in as a rider
+              </button>
+            )}
           </div>
         )}
       </main>

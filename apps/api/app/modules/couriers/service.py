@@ -46,6 +46,9 @@ class CourierService:
         if existing.scalars().first():
             raise ValueError("Courier profile already exists")
 
+        if data.full_name:
+            user.full_name = data.full_name
+
         license_expiry = data.license_expiry
         if license_expiry < date.today():
             raise ValueError("License has already expired")
@@ -80,7 +83,7 @@ class CourierService:
         )
         profile = result.scalars().first()
         if not profile:
-            raise ValueError("Courier profile not found")
+            raise ValueError("Rider profile not found")
 
         vehicles_result = await self.db.execute(
             select(CourierVehicle).where(CourierVehicle.courier_id == profile.id, CourierVehicle.is_active == True)
@@ -128,11 +131,15 @@ class CourierService:
 
         if data.is_online:
             if profile.status != CourierStatus.APPROVED:
-                raise ValueError("Courier must be approved to go online")
+                raise ValueError(
+                    "You cannot go online yet. Your rider account is still waiting for approval."
+                )
             if not await self._has_valid_documents(profile.id):
-                raise ValueError("All required documents must be approved and not expired")
+                raise ValueError(
+                    "You cannot go online yet. Your documents must be approved and not expired."
+                )
             if data.lat is None or data.lng is None:
-                raise ValueError("Location required when going online")
+                raise ValueError("Turn on location so we can send you nearby requests.")
 
         profile.is_online = data.is_online
         if data.lat is not None:
@@ -228,7 +235,7 @@ class CourierService:
         )
         profile = result.scalars().first()
         if not profile:
-            raise ValueError("Courier profile not found")
+            raise ValueError("Rider profile not found")
         return profile
 
     async def _has_valid_documents(self, courier_id: UUID) -> bool:

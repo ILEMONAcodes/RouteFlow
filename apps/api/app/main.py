@@ -1,13 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.core.db import close_db, init_db
 from app.core.redis import close_redis, init_redis
-from app.core.security import get_current_user_token
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
 from app.modules.couriers.router import router as couriers_router
@@ -59,10 +58,6 @@ async def global_exception_handler(request, exc):
 async def health_check():
     return {"status": "ok", "service": settings.app_name}
 
-
-@app.get("/v1/auth/me")
-async def get_me(token_data=Depends(get_current_user_token)):
-    return {"user_id": str(token_data.sub), "role": token_data.role}
 
 
 app.include_router(auth_router, prefix="/v1")

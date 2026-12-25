@@ -5,7 +5,7 @@ from app.core.db import get_db
 from app.core.security import get_current_user_token, get_refresh_token_from_cookie
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import OTPRequest, OTPVerify, TokenResponse, UserProfile
-from app.modules.auth.service import AuthService
+from app.modules.auth.service import AuthError, AuthService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -18,12 +18,19 @@ def get_auth_repo(db: AsyncSession = Depends(get_db)) -> AuthRepository:
     return AuthRepository(db)
 
 
+def _http_error(exc: ValueError) -> HTTPException:
+    return HTTPException(
+        status_code=getattr(exc, "status_code", status.HTTP_400_BAD_REQUEST),
+        detail=str(exc),
+    )
+
+
 @router.post("/otp/request", status_code=status.HTTP_204_NO_CONTENT)
 async def request_otp(data: OTPRequest, service: AuthService = Depends(get_auth_service)):
     try:
         await service.request_otp(data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise _http_error(e) from e
 
 
 @router.post("/otp/verify", response_model=TokenResponse)
@@ -35,7 +42,7 @@ async def verify_otp(
     try:
         return await service.verify_otp(data, response)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise _http_error(e) from e
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -44,21 +51,25 @@ async def refresh_token(
     request: Request,
     service: AuthService = Depends(get_auth_service),
 ):
-    refresh_token = get_refresh_token_from_cookie(request)
-    if not refresh_token:
+    token = get_refresh_token_from_cookie(request)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token not found",
+            detail="Your session has expired. Please sign in again.",
         )
     try:
-        return await service.refresh_token(refresh_token, response)
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+        return await service.refresh_token(token, response)
+    except AuthError as e:
+        raise _http_error(e) from e
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(response: Response, service: AuthService = Depends(get_auth_service)):
-    await service.logout(response)
+async def logout(
+    request: Request,
+    response: Response,
+    service: AuthService = Depends(get_auth_service),
+):
+    await service.logout(response, get_refresh_token_from_cookie(request))
 
 
 @router.get("/me", response_model=UserProfile)

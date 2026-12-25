@@ -1,10 +1,19 @@
+import re
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class CourierVehicleCreate(BaseModel):
     plate_number: str = Field(..., pattern=r"^[A-Z]{3}[0-9]{3}[A-Z]{1,2}$")
+
+    @field_validator("plate_number", mode="before")
+    @classmethod
+    def _normalize_plate(cls, value: object) -> object:
+        # Accept ABC-123XY / abc 123xy as typed on the plate itself.
+        if isinstance(value, str):
+            return re.sub(r"[\s-]", "", value).upper()
+        return value
     make: str = Field(..., min_length=1, max_length=50)
     model: str = Field(..., min_length=1, max_length=50)
     year: int = Field(..., ge=2000, le=2030)
@@ -16,6 +25,11 @@ class CourierVehicleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _id_to_str(cls, value: object) -> object:
+        return str(value)
     plate_number: str
     make: str
     model: str
@@ -35,6 +49,11 @@ class CourierDocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _id_to_str(cls, value: object) -> object:
+        return str(value)
     document_type: str
     status: str
     file_path: str
@@ -44,6 +63,7 @@ class CourierDocumentResponse(BaseModel):
 
 
 class CourierOnboardingRequest(BaseModel):
+    full_name: str | None = Field(None, min_length=1, max_length=100)
     license_number: str = Field(..., min_length=1, max_length=50)
     license_expiry: date
     license_class: str = Field(..., min_length=1, max_length=10)

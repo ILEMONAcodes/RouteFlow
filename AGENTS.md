@@ -74,7 +74,10 @@ offline PWA support is a planned step, not yet added.
 **Prototype data:** the UI uses clearly named mock data in
 `apps/web/src/lib/mock/` with realistic Abuja examples. Booking prices come
 from `POST /v1/pricing/quotes` when the API is running and fall back to
-labelled example prices when it is not. The default rates behind the quote
+labelled example prices when it is not. Phone OTP auth is wired (customer
+and rider onboarding, pending-approval state; document photo upload not
+built yet, so never fake an upload). Guests may browse and price a
+delivery; requesting a rider requires sign-in. The default rates behind the quote
 endpoint are placeholder examples, not real rates, until the owner sets
 `price_rules`. Do not present mock figures as real business stats.
 
@@ -92,7 +95,7 @@ apps/
     app/           / (customer + rider PWA), /dashboard
     features/      dispatch (DispatchApp, Dashboard)
     components/    Logo, AbujaMap
-    lib/           money, api/ (quote client), mock/
+    lib/           money, api/ (quote + auth clients), mock/
 ```
 
 Backend code calls the rider a `courier` for clarity; UI copy says rider.
