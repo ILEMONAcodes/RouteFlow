@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -14,7 +14,12 @@ from app.modules.deliveries.schemas import (
     DeliveryResponse,
     FailDeliveryRequest,
 )
-from app.modules.deliveries.service import DeliveryError, DeliveryService
+from app.modules.deliveries.service import (
+    MAX_PHOTO_BYTES,
+    DeliveryError,
+    DeliveryService,
+    PhotoData,
+)
 
 router = APIRouter(prefix="/deliveries", tags=["deliveries"])
 
@@ -185,5 +190,33 @@ async def fail_delivery(
     _require_role(token_data, "courier")
     try:
         return await service.fail_delivery(delivery_id, token_data.sub, data)
+    except ValueError as e:
+        raise _http_error(e) from e
+
+
+@router.post("/{delivery_id}/photos", response_model=DeliveryResponse)
+async def upload_delivery_photo(
+    delivery_id: UUID,
+    kind: str = Form(...),
+    file: UploadFile = File(...),
+    token_data=Depends(get_current_user_token),
+    service: DeliveryService = Depends(get_delivery_service),
+):
+    """Upload a parcel (customer), pickup, or proof (rider) photo.
+
+    Pickup and proof photos are required gates: the rider cannot confirm
+    pickup or complete delivery until the matching photo is uploaded.
+    """
+    # Read one byte past the limit so oversize is a plain 400 from the
+    # service, not a memory problem here.
+    data = await file.read(MAX_PHOTO_BYTES + 1)
+    try:
+        return await service.upload_photo(
+            delivery_id,
+            token_data.sub,
+            token_data.role,
+            kind,
+            PhotoData(data, file.content_type),
+        )
     except ValueError as e:
         raise _http_error(e) from e

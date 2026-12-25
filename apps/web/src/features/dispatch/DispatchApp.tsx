@@ -41,6 +41,7 @@ import { formatKobo } from "@/lib/money";
 import { useLiveQuote } from "@/lib/api/useLiveQuote";
 import AuthFlow from "@/features/dispatch/AuthFlow";
 import {
+  fetchAuthenticatedBlob,
   formatNigerianPhone,
   getCourierProfile,
   getMe,
@@ -60,15 +61,18 @@ import {
   failDelivery,
   getDelivery,
   getMyActiveDelivery,
+  hasPhotoKind,
   listAvailableDeliveries,
   packageForItem,
   packageLabel,
   pickupDelivery,
   startTransit,
+  uploadDeliveryPhoto,
   DeliveryApiError,
   type AvailableDelivery,
   type Delivery,
 } from "@/lib/api/deliveries";
+import { useDeliveryLive, useRiderLocationSender } from "@/lib/api/live";
 import {
   ITEM_TYPES,
   LANDMARKS,
@@ -109,7 +113,7 @@ const ONBOARDING = [
   },
   {
     title: "Proof it arrived safely",
-    body: "The receiver confirms with a code, and you get a receipt for every delivery. Photo proof is coming next.",
+    body: "The rider takes pickup and delivery photos, the receiver confirms with a code, and you get a receipt for every delivery.",
   },
 ];
 
@@ -315,6 +319,70 @@ function formatLagosDateTime(iso: string): string {
   }).format(new Date(iso));
 }
 
+
+/**
+ * A real delivery photo. S3 photos arrive as short-lived signed https
+ * URLs; local-storage photos are fetched with auth and shown as blobs.
+ * Missing/failed photos say so plainly instead of showing a fake image.
+ */
+function DeliveryPhoto({
+  url,
+  label,
+  emptyText,
+}: {
+  url: string | null;
+  label: string;
+  emptyText: string;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    if (!url) {
+      setSrc(null);
+      return;
+    }
+    if (url.startsWith("http")) {
+      setSrc(url);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    fetchAuthenticatedBlob(url)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+
+  return (
+    <div className="overflow-hidden rounded-3xl bg-teal-input text-center">
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={src} alt={label} className="h-[104px] w-full object-cover" />
+      ) : (
+        <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 p-4">
+          <Package size={30} className="text-teal" aria-hidden />
+          <span className="text-xs font-bold">{label}</span>
+          <span className="text-xs text-muted-light">
+            {failed ? "Photo could not be loaded" : emptyText}
+          </span>
+        </div>
+      )}
+      {src && <p className="px-3 py-2 text-xs font-bold">{label}</p>}
+    </div>
+  );
+}
+
 export default function DispatchApp() {
   const [mode, setMode] = useState<"customer" | "rider">("customer");
   const [stage, setStage] = useState<Stage>("onboarding");
@@ -339,6 +407,15 @@ export default function DispatchApp() {
   const [receiverPhone, setReceiverPhone] = useState("");
   const [gate, setGate] = useState("");
   const [photoName, setPhotoName] = useState("");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [parcelPhotoNote, setParcelPhotoNote] = useState("");
+  const [parcelPhotoBusy, setParcelPhotoBusy] = useState(false);
+  const [parcelPhotoFailed, setParcelPhotoFailed] = useState(false);
+  const [riderLocation, setRiderLocation] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const [rating, setRating] = useState(0);
@@ -435,6 +512,10 @@ export default function DispatchApp() {
   const handleSignOut = async () => {
     await logout();
     setActiveDelivery(null);
+    setPhotoFile(null);
+    setPhotoName("");
+    setParcelPhotoNote("");
+    setRiderLocation(null);
     idempotencyKeyRef.current = null;
     setUser(null);
     setCourierProfile(null);
@@ -466,15 +547,67 @@ export default function DispatchApp() {
   }, []);
 
   useEffect(() => {
+    if (!photoFile) {
+      setPhotoPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(photoFile);
+    setPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
+
+  useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(null), 3400);
     return () => clearTimeout(id);
   }, [toast]);
 
-  // Poll the real delivery every 5 seconds while it is active. There is
-  // no WebSocket yet; repeated failures back off and say so plainly.
   const activeDeliveryId = activeDelivery?.id;
   const activeDeliveryStatus = activeDelivery?.status;
+
+  // Seed the map marker from the polling fallback position whenever a
+  // fresh delivery payload carries one.
+  const courierLocationUpdatedAt = activeDelivery?.courier_location?.updated_at;
+  useEffect(() => {
+    const location = activeDelivery?.courier_location;
+    if (location) setRiderLocation({ lat: location.lat, lng: location.lng });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDeliveryId, courierLocationUpdatedAt]);
+
+  const refreshActiveDelivery = async () => {
+    if (!activeDeliveryId) return;
+    try {
+      const fresh = await getDelivery(activeDeliveryId);
+      setPollError("");
+      setActiveDelivery(fresh);
+      setStage(stageForDelivery(fresh));
+    } catch {
+      setPollError("Connection problem. We are still trying to update your delivery.");
+    }
+  };
+
+  // Live status + rider location over WebSocket. Events are hints: on
+  // status change or reconnect we refetch the delivery (server truth),
+  // and the safety poll below keeps running at a relaxed rate.
+  const live = useDeliveryLive({
+    deliveryId: activeDeliveryId ?? null,
+    enabled:
+      mode === "customer" &&
+      Boolean(user) &&
+      Boolean(activeDeliveryId) &&
+      ["finding", "assigned", "tracking"].includes(stage) &&
+      !["delivered", "cancelled", "expired", "failed"].includes(
+        activeDeliveryStatus ?? ""
+      ),
+    onStatus: () => void refreshActiveDelivery(),
+    onLocation: (event) => setRiderLocation({ lat: event.lat, lng: event.lng }),
+    onReconnect: () => void refreshActiveDelivery(),
+  });
+  const liveConnected = live.state === "connected";
+
+  // Safety poll: every 5 seconds when the socket is down, relaxed to
+  // 20 seconds while live events are flowing. Repeated failures back
+  // off and say so plainly.
   useEffect(() => {
     if (!activeDeliveryId || mode !== "customer") return;
     if (!["finding", "assigned", "tracking"].includes(stage)) return;
@@ -483,6 +616,7 @@ export default function DispatchApp() {
       ["delivered", "cancelled", "expired", "failed"].includes(activeDeliveryStatus)
     )
       return;
+    const interval = liveConnected ? 20000 : 5000;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let errors = 0;
@@ -495,21 +629,45 @@ export default function DispatchApp() {
         setActiveDelivery(fresh);
         setStage(stageForDelivery(fresh));
         if (["requested", "assigned", "picked_up", "in_transit"].includes(fresh.status)) {
-          timer = setTimeout(poll, 5000);
+          timer = setTimeout(poll, interval);
         }
       } catch {
         if (cancelled) return;
         errors += 1;
         setPollError("Connection problem. We are still trying to update your delivery.");
-        timer = setTimeout(poll, Math.min(30000, 5000 * 2 ** errors));
+        timer = setTimeout(poll, Math.min(30000, interval * 2 ** errors));
       }
     };
-    timer = setTimeout(poll, 5000);
+    timer = setTimeout(poll, interval);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeDeliveryId, activeDeliveryStatus, stage, mode]);
+  }, [activeDeliveryId, activeDeliveryStatus, stage, mode, liveConnected]);
+
+  // Parcel photo uploads after the booking lands, so a photo failure
+  // never blocks or undoes a real delivery.
+  const uploadParcelPhoto = async (deliveryId: string, file: File) => {
+    setParcelPhotoBusy(true);
+    setParcelPhotoFailed(false);
+    setParcelPhotoNote("Uploading your parcel photo…");
+    try {
+      const updated = await uploadDeliveryPhoto(deliveryId, "parcel", file);
+      setActiveDelivery((current) =>
+        current?.id === deliveryId ? updated : current
+      );
+      setParcelPhotoNote("Parcel photo saved. The rider can see it at pickup.");
+    } catch (error) {
+      setParcelPhotoFailed(true);
+      setParcelPhotoNote(
+        error instanceof Error
+          ? `Parcel photo did not upload: ${error.message}`
+          : "Parcel photo did not upload. Your booking is still live."
+      );
+    } finally {
+      setParcelPhotoBusy(false);
+    }
+  };
 
   const startBooking = (isScheduled: boolean) => {
     setScheduled(isScheduled);
@@ -608,7 +766,9 @@ export default function DispatchApp() {
       setActiveDelivery(delivery);
       setRating(0);
       setPollError("");
+      setRiderLocation(null);
       setStage(stageForDelivery(delivery));
+      if (photoFile) void uploadParcelPhoto(delivery.id, photoFile);
     } catch (error) {
       // Already-active means an earlier attempt did land; resume it
       // instead of showing a dead end.
@@ -1411,20 +1571,37 @@ export default function DispatchApp() {
                       htmlFor="parcel-photo"
                       className="mt-5 flex min-h-[84px] cursor-pointer items-center gap-4 rounded-3xl border-2 border-dashed border-teal-mint bg-teal-soft p-4 transition hover:border-teal active:scale-[0.99]"
                     >
-                      <Camera size={28} className="shrink-0 text-teal" aria-hidden />
+                      {photoPreview ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={photoPreview}
+                          alt="Your parcel"
+                          className="h-16 w-16 shrink-0 rounded-2xl object-cover"
+                        />
+                      ) : (
+                        <Camera size={28} className="shrink-0 text-teal" aria-hidden />
+                      )}
                       <span>
-                        <span className="block text-sm font-bold">{photoName ? "Photo added" : "Add a photo of the parcel"}</span>
+                        <span className="block text-sm font-bold">{photoName ? "Photo added — tap to change" : "Add a photo of the parcel"}</span>
                         <span className="block text-xs text-muted-light">
-                          {photoName ? `${photoName} — photo upload is not ready yet, so this stays on your phone.` : "Optional. Photo upload is not ready yet, so this stays on your phone."}
+                          {photoName
+                            ? `${photoName} — it uploads after you book, so the rider can recognise the parcel.`
+                            : "Optional. It uploads after you book, so the rider can recognise the parcel."}
                         </span>
                       </span>
                     </label>
                     <input
                       id="parcel-photo"
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       className="sr-only"
-                      onChange={(e) => setPhotoName(e.target.files?.[0]?.name ?? "")}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        setPhotoFile(file);
+                        setPhotoName(file?.name ?? "");
+                        setParcelPhotoNote("");
+                        setParcelPhotoFailed(false);
+                      }}
                     />
 
                     {liveQuote.note && (
@@ -1467,17 +1644,25 @@ export default function DispatchApp() {
                     </div>
 
                     <div className="mt-4 grid grid-cols-2 gap-2.5">
-                      {["Pickup photo", "Delivery photo"].map((label) => (
-                        <div key={label} className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-3xl bg-teal-input p-4 text-center">
-                          <Package size={30} className="text-teal" aria-hidden />
-                          <span className="text-xs font-bold">{label}</span>
-                          <span className="text-xs text-muted-light">
-                            {label === "Pickup photo" && photoName
-                              ? "On your phone only for now"
-                              : "Photo proof is coming next"}
-                          </span>
-                        </div>
-                      ))}
+                      <div className="overflow-hidden rounded-3xl bg-teal-input text-center">
+                        {photoPreview ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={photoPreview} alt="Your parcel" className="h-[104px] w-full object-cover" />
+                        ) : (
+                          <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 p-4">
+                            <Package size={30} className="text-teal" aria-hidden />
+                            <span className="text-xs text-muted-light">No parcel photo added</span>
+                          </div>
+                        )}
+                        <p className="px-3 py-2 text-xs font-bold">Parcel photo</p>
+                      </div>
+                      <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-3xl bg-teal-input p-4 text-center">
+                        <Camera size={30} className="text-teal" aria-hidden />
+                        <span className="text-xs font-bold">Pickup + delivery photos</span>
+                        <span className="text-xs text-muted-light">
+                          The rider must take both. You will see them on your receipt.
+                        </span>
+                      </div>
                     </div>
 
                     <h2 className="mt-6 text-base font-bold">Price breakdown</h2>
@@ -1549,9 +1734,33 @@ export default function DispatchApp() {
                 pickup={activeDelivery?.pickup_address ?? pickup ?? "Wuse"}
                 dropoff={activeDelivery?.dropoff_address ?? dropoff ?? "Gwarimpa"}
                 radar={stage === "finding"}
-                progress={stage === "finding" ? undefined : progressForDelivery(activeDelivery)}
+                nearbyRiders={stage === "finding"}
+                riderLatLng={
+                  stage === "assigned" || stage === "tracking"
+                    ? riderLocation ??
+                      (activeDelivery?.courier_location
+                        ? {
+                            lat: activeDelivery.courier_location.lat,
+                            lng: activeDelivery.courier_location.lng,
+                          }
+                        : null)
+                    : null
+                }
+                progress={stage === "delivered" ? 1 : undefined}
                 className="h-full w-full"
               />
+              {(stage === "finding" || stage === "assigned" || stage === "tracking") && (
+                <div
+                  className="absolute right-4 top-4 flex items-center gap-2 rounded-full bg-white/95 px-3.5 py-2 text-xs font-bold shadow-card"
+                  aria-live="polite"
+                >
+                  <span
+                    aria-hidden
+                    className={`h-2.5 w-2.5 rounded-full ${liveConnected ? "bg-teal" : "bg-cream-deep"}`}
+                  />
+                  {liveConnected ? "Live" : "Reconnecting…"}
+                </div>
+              )}
               <div className="absolute left-4 top-4 rounded-full bg-white/95 px-3.5 py-2 shadow-card">
                 <Logo size={24} wordmarkClassName="text-base" />
               </div>
@@ -1581,6 +1790,36 @@ export default function DispatchApp() {
                 </p>
               )}
 
+              {parcelPhotoNote && stage !== "delivered" && stage !== "ended" && (
+                <div
+                  role="status"
+                  className="mb-4 flex items-start gap-2 rounded-2xl bg-teal-soft px-4 py-3 text-sm font-semibold text-teal-deep"
+                >
+                  <Camera size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+                  <span className="flex-1">{parcelPhotoNote}</span>
+                  {parcelPhotoFailed && photoFile && activeDelivery && (
+                    <button
+                      type="button"
+                      className="shrink-0 font-bold underline underline-offset-4 disabled:opacity-50"
+                      disabled={parcelPhotoBusy}
+                      onClick={() => void uploadParcelPhoto(activeDelivery.id, photoFile)}
+                    >
+                      {parcelPhotoBusy ? "Uploading…" : "Retry"}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {(stage === "assigned" || stage === "tracking") &&
+                activeDelivery &&
+                !riderLocation &&
+                !activeDelivery.courier_location && (
+                  <p role="status" className="mb-4 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
+                    Waiting for rider location… The rider needs the app open
+                    with location on. Status and codes still update here.
+                  </p>
+                )}
+
               {stage === "finding" && (
                 <div className="text-center">
                   <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-teal-mint text-teal">
@@ -1604,7 +1843,7 @@ export default function DispatchApp() {
                       </h1>
                       <p className="mx-auto mt-2 max-w-[310px] text-sm leading-relaxed text-muted-light">
                         Your request is live. Approved riders nearby can accept it,
-                        and this screen updates every few seconds. Your pickup and
+                        and this screen updates live. Your pickup and
                         receiver codes will show here once a rider accepts.
                       </p>
                       <div className="mx-auto mt-6 h-1.5 max-w-[240px] overflow-hidden rounded-full bg-teal-mint">
@@ -1845,24 +2084,16 @@ export default function DispatchApp() {
                   </p>
 
                   <div className="mt-6 grid grid-cols-2 gap-2.5 text-left">
-                    <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-3xl bg-teal-input p-4 text-center">
-                      <Package size={30} className="text-teal" aria-hidden />
-                      <span className="text-xs font-bold">Pickup photo</span>
-                      <span className="text-xs text-muted-light">
-                        {activeDelivery.pickup_photo_url
-                          ? "Saved with this delivery"
-                          : "Photo proof is not ready yet"}
-                      </span>
-                    </div>
-                    <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-3xl bg-teal-mint p-4 text-center">
-                      <Check size={30} weight="bold" className="text-teal" aria-hidden />
-                      <span className="text-xs font-bold">Delivery confirmed</span>
-                      <span className="text-xs text-teal-deep/75">
-                        {activeDelivery.proof_photo_url
-                          ? "Photo saved with this delivery"
-                          : "Receiver code matched"}
-                      </span>
-                    </div>
+                    <DeliveryPhoto
+                      url={activeDelivery.pickup_photo_url}
+                      label="Pickup photo"
+                      emptyText="No pickup photo was saved"
+                    />
+                    <DeliveryPhoto
+                      url={activeDelivery.proof_photo_url}
+                      label="Delivery photo"
+                      emptyText="Receiver code matched"
+                    />
                   </div>
 
                   <div className="mt-4 rounded-3xl bg-teal-soft p-5 text-left">
@@ -1946,6 +2177,10 @@ export default function DispatchApp() {
                       setReceiver("");
                       setReceiverPhone("");
                       setGate("");
+                      setPhotoFile(null);
+                      setPhotoName("");
+                      setParcelPhotoNote("");
+                      setRiderLocation(null);
                       setRating(0);
                       setStage("home");
                       setTab("home");
@@ -2104,6 +2339,12 @@ function RiderMode({
   const [realActive, setRealActive] = useState<Delivery | null>(null);
   const [requestsError, setRequestsError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
+  const [photoBusyKind, setPhotoBusyKind] = useState<"pickup" | "proof" | null>(null);
+  const [photoError, setPhotoError] = useState("");
+  const [photoPreviews, setPhotoPreviews] = useState<{
+    pickup?: string;
+    proof?: string;
+  }>({});
   const isApproved = isRider && courierProfile?.status === "approved";
   const realMode = Boolean(isApproved && online);
 
@@ -2124,7 +2365,8 @@ function RiderMode({
   }, [isRider, user?.id]);
 
   // Poll available requests every 5 seconds while approved and online.
-  // No WebSocket yet; repeated failures back off and say so plainly.
+  // The socket carries only the rider's own active job, not other
+  // customers' requests, so this list stays on polling with backoff.
   useEffect(() => {
     if (!realMode || realActive || tab !== "requests") return;
     let cancelled = false;
@@ -2156,12 +2398,58 @@ function RiderMode({
     };
   }, [realMode, realActive, tab]);
 
-  // Poll the active job so a customer cancellation shows up promptly.
   const realActiveId = realActive?.id;
   const realActiveStatus = realActive?.status;
+
+  const refreshRealActive = async () => {
+    if (!realActiveId) return;
+    try {
+      const fresh = await getDelivery(realActiveId);
+      if (["cancelled", "expired", "failed"].includes(fresh.status)) {
+        setRealActive(null);
+        showToast(
+          fresh.status === "cancelled"
+            ? "The customer cancelled this delivery."
+            : "This delivery is no longer active."
+        );
+        return;
+      }
+      if (fresh.status === "requested") {
+        setRealActive(null);
+        showToast("This job went back to available requests.");
+        return;
+      }
+      setRealActive(fresh);
+    } catch {
+      // The safety poll below keeps trying and surfaces problems.
+    }
+  };
+
+  // Live socket for the active job's status events, plus the channel
+  // location updates travel on. Available requests still poll: there is
+  // no broadcast of other customers' jobs over the socket.
+  const live = useDeliveryLive({
+    deliveryId: realActiveId ?? null,
+    enabled: realMode,
+    onStatus: () => void refreshRealActive(),
+    onReconnect: () => void refreshRealActive(),
+  });
+  const liveConnected = live.state === "connected";
+
+  // GPS while online: throttled in the hook, socket first, REST
+  // fallback. The browser cannot do this with the screen off, and the
+  // copy below says so plainly.
+  const { locationError, ownLocation } = useRiderLocationSender({
+    enabled: realMode,
+    sendLocation: live.sendLocation,
+  });
+
+  // Safety poll the active job so a customer cancellation shows up even
+  // if the socket drops; relaxed while live events are flowing.
   useEffect(() => {
     if (!realActiveId || !realActiveStatus) return;
     if (["delivered", "cancelled", "expired", "failed"].includes(realActiveStatus)) return;
+    const interval = liveConnected ? 20000 : 5000;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let errors = 0;
@@ -2185,20 +2473,115 @@ function RiderMode({
           return;
         }
         setRealActive(fresh);
-        timer = setTimeout(poll, 5000);
+        timer = setTimeout(poll, interval);
       } catch {
         if (cancelled) return;
         errors += 1;
-        timer = setTimeout(poll, Math.min(30000, 5000 * 2 ** errors));
+        timer = setTimeout(poll, Math.min(30000, interval * 2 ** errors));
       }
     };
-    timer = setTimeout(poll, 5000);
+    timer = setTimeout(poll, interval);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [realActiveId, realActiveStatus]);
+  }, [realActiveId, realActiveStatus, liveConnected]);
+
+  // Clear local photo previews when the job changes.
+  useEffect(() => {
+    setPhotoPreviews({});
+    setPhotoError("");
+  }, [realActiveId]);
+
+  const uploadRiderPhoto = async (kind: "pickup" | "proof", file: File) => {
+    if (!realActive || photoBusyKind) return;
+    const preview = URL.createObjectURL(file);
+    setPhotoPreviews((current) => ({ ...current, [kind]: preview }));
+    setPhotoBusyKind(kind);
+    setPhotoError("");
+    try {
+      const updated = await uploadDeliveryPhoto(realActive.id, kind, file);
+      setRealActive(updated);
+      showToast(
+        kind === "pickup"
+          ? "Pickup photo saved. Now enter the pickup code."
+          : "Delivery photo saved. Now enter the receiver code."
+      );
+    } catch (error) {
+      setPhotoError(
+        error instanceof Error
+          ? error.message
+          : "That photo did not upload. Check your network and take it again."
+      );
+    } finally {
+      setPhotoBusyKind(null);
+    }
+  };
+
+  const riderPhotoCapture = (kind: "pickup" | "proof") => {
+    if (!realActive) return null;
+    const savedUrl =
+      kind === "pickup" ? realActive.pickup_photo_url : realActive.proof_photo_url;
+    const saved = hasPhotoKind(savedUrl, kind);
+    const busy = photoBusyKind === kind;
+    const label = kind === "pickup" ? "Take pickup photo" : "Take delivery photo";
+    return (
+      <div className="mt-5">
+        <label
+          htmlFor={`rider-${kind}-photo`}
+          className="flex min-h-[84px] cursor-pointer items-center gap-4 rounded-3xl border-2 border-dashed border-teal-mint bg-white p-4 transition hover:border-teal active:scale-[0.99]"
+        >
+          {photoPreviews[kind] ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={photoPreviews[kind]}
+              alt={kind === "pickup" ? "Pickup" : "Delivery"}
+              className="h-16 w-16 shrink-0 rounded-2xl object-cover"
+            />
+          ) : (
+            <Camera size={28} className="shrink-0 text-teal" aria-hidden />
+          )}
+          <span>
+            <span className="block text-sm font-bold">
+              {busy
+                ? "Uploading photo…"
+                : saved
+                  ? `${kind === "pickup" ? "Pickup" : "Delivery"} photo saved — tap to retake`
+                  : label}
+            </span>
+            <span className="block text-xs text-muted-light">
+              {kind === "pickup"
+                ? "Show the parcel clearly. Required before the pickup code."
+                : "Show the parcel at the receiver's door. Required before the receiver code."}
+            </span>
+          </span>
+        </label>
+        <input
+          id={`rider-${kind}-photo`}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          capture="environment"
+          className="sr-only"
+          disabled={busy}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void uploadRiderPhoto(kind, file);
+          }}
+        />
+        {saved && !photoPreviews[kind] && (
+          <div className="mt-2.5">
+            <DeliveryPhoto
+              url={savedUrl}
+              label={kind === "pickup" ? "Pickup photo" : "Delivery photo"}
+              emptyText="Photo saved"
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const acceptReal = async (request: AvailableDelivery) => {
     if (actionBusy) return;
@@ -2365,6 +2748,25 @@ function RiderMode({
           </p>
         )}
 
+        {realMode && (
+          <p
+            role="status"
+            className={`mt-4 flex items-start gap-2 rounded-2xl px-4 py-3 text-sm font-semibold ${
+              locationError
+                ? "bg-cream text-cream-text"
+                : "bg-teal-soft text-teal-deep"
+            }`}
+          >
+            <NavigationArrow size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
+            <span>
+              {locationError ||
+                (liveConnected
+                  ? "Live. The customer can see you coming while you keep the app open."
+                  : "Reconnecting live updates… Your location still sends when the network allows. Keep the app open while delivering.")}
+            </span>
+          </p>
+        )}
+
         {tab === "requests" && !active && !realActive && (
           <div className="mt-5 animate-fade-up">
             {realMode ? (
@@ -2381,7 +2783,8 @@ function RiderMode({
                     <p className="mt-3 font-bold">No requests right now</p>
                     <p className="mt-1 text-sm leading-relaxed text-muted-light">
                       You are online and this list refreshes every few seconds.
-                      Stay near busy areas like Wuse or Banex.
+                      Stay near busy areas like Wuse or Banex, and keep the
+                      app open so customers can see you coming.
                     </p>
                   </div>
                 ) : (
@@ -2620,7 +3023,16 @@ function RiderMode({
               <AbujaMap
                 pickup={realActive.pickup_address}
                 dropoff={realActive.dropoff_address}
-                progress={progressForDelivery(realActive)}
+                nearbyRiders={false}
+                riderLatLng={
+                  ownLocation ??
+                  (realActive.courier_location
+                    ? {
+                        lat: realActive.courier_location.lat,
+                        lng: realActive.courier_location.lng,
+                      }
+                    : null)
+                }
                 className="h-[220px] w-full"
               />
             </div>
@@ -2641,10 +3053,10 @@ function RiderMode({
                 {realActive.status === "assigned" && !realActive.arrived_pickup_at
                   ? `Pick up from ${realActive.pickup_address}. Tap below when you arrive, then ask the sender for the pickup code.`
                   : realActive.status === "assigned"
-                    ? "Ask the sender for the pickup code. Only take the parcel after the code matches."
+                    ? "Take a pickup photo, then ask the sender for the pickup code. Only take the parcel after the code matches."
                     : realActive.status === "picked_up"
                       ? `Take it to ${realActive.dropoff_address}. Receiver: ${realActive.receiver_name}.`
-                      : `Ask ${realActive.receiver_name} for their receiver code. Only hand over the parcel after the code matches.`}
+                      : `Take a delivery photo, then ask ${realActive.receiver_name} for their receiver code. Only hand over the parcel after the code matches.`}
               </p>
               <dl className="mt-4 space-y-2 text-sm">
                 <div className="flex justify-between gap-3">
@@ -2693,6 +3105,12 @@ function RiderMode({
                   )}
               </dl>
 
+              {realActive.status === "assigned" && riderPhotoCapture("pickup")}
+              {realActive.status === "in_transit" && riderPhotoCapture("proof")}
+              {photoError && (
+                <p role="alert" className="field-error mt-3">{photoError}</p>
+              )}
+
               {(realActive.status === "assigned" && realActive.arrived_pickup_at) ||
               realActive.status === "in_transit" ? (
                 <div className="mt-5">
@@ -2734,7 +3152,12 @@ function RiderMode({
                 <button
                   type="button"
                   className="btn-primary mt-5"
-                  disabled={actionBusy || code.length !== 4}
+                  disabled={
+                    actionBusy ||
+                    code.length !== 4 ||
+                    photoBusyKind !== null ||
+                    !hasPhotoKind(realActive.pickup_photo_url, "pickup")
+                  }
                   onClick={() =>
                     void realAction(
                       () => pickupDelivery(realActive.id, code),
@@ -2742,7 +3165,11 @@ function RiderMode({
                     )
                   }
                 >
-                  {actionBusy ? "Checking code…" : "Confirm pickup"}
+                  {actionBusy
+                    ? "Checking code…"
+                    : !hasPhotoKind(realActive.pickup_photo_url, "pickup")
+                      ? "Take a pickup photo first"
+                      : "Confirm pickup"}
                 </button>
               )}
               {realActive.status === "picked_up" && (
@@ -2764,12 +3191,21 @@ function RiderMode({
                 <button
                   type="button"
                   className="btn-primary mt-5"
-                  disabled={actionBusy || code.length !== 4}
+                  disabled={
+                    actionBusy ||
+                    code.length !== 4 ||
+                    photoBusyKind !== null ||
+                    !hasPhotoKind(realActive.proof_photo_url, "proof")
+                  }
                   onClick={() =>
                     void realAction(() => completeDelivery(realActive.id, code))
                   }
                 >
-                  {actionBusy ? "Checking code…" : "Complete delivery"}
+                  {actionBusy
+                    ? "Checking code…"
+                    : !hasPhotoKind(realActive.proof_photo_url, "proof")
+                      ? "Take a delivery photo first"
+                      : "Complete delivery"}
                 </button>
               )}
 
@@ -2923,9 +3359,10 @@ function RiderMode({
                 <h2 className="text-base font-bold">My documents</h2>
                 {courierProfile.documents.length === 0 ? (
                   <p className="mt-2 rounded-2xl bg-teal-input p-4 text-sm leading-relaxed text-muted-light">
-                    No documents sent yet. Photo upload is not ready, so we will
-                    ask for your licence, insurance, inspection, operating
-                    permit, courier ID, and profile photo before your first job.
+                    No documents sent yet. Document upload is not ready yet
+                    (delivery photos are separate), so we will ask for your
+                    licence, insurance, inspection, operating permit, courier
+                    ID, and profile photo before your first job.
                   </p>
                 ) : (
                   <ul className="mt-2 divide-y divide-teal-input">

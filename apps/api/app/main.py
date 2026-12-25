@@ -12,6 +12,8 @@ from app.modules.auth.router import router as auth_router
 from app.modules.couriers.router import router as couriers_router
 from app.modules.customers.router import router as customers_router
 from app.modules.deliveries.router import router as deliveries_router
+from app.modules.files.router import router as files_router
+from app.modules.live.router import router as live_router
 from app.modules.payments.router import router as payments_router
 from app.modules.pricing.router import router as pricing_router
 from app.modules.ratings.router import router as ratings_router
@@ -69,3 +71,5 @@ app.include_router(payments_router, prefix="/v1")
 app.include_router(ratings_router, prefix="/v1")
 app.include_router(safety_router, prefix="/v1")
 app.include_router(admin_router, prefix="/v1")
+app.include_router(live_router, prefix="/v1")
+app.include_router(files_router, prefix="/v1")

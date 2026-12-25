@@ -39,6 +39,7 @@ class DeliveryEventType(str, enum.Enum):
     FAILED = "failed"
     PICKUP_CODE_VERIFIED = "pickup_code_verified"
     RECEIVER_CODE_VERIFIED = "receiver_code_verified"
+    PHOTO_UPLOADED = "photo_uploaded"
 
 
 class PaymentMethod(str, enum.Enum):

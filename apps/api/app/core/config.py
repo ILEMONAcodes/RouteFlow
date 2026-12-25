@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     s3_secret_key: str | None = None
     s3_bucket: str = "routeflow"
     s3_region: str = "us-east-1"
+    # Local photo storage for development only, used when no S3
+    # credentials are set. Production refuses uploads without S3.
+    upload_dir: str = "uploads"
 
     fct_boundary_geojson: str | None = None
 

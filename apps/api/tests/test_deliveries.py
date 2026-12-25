@@ -1,5 +1,6 @@
 import asyncio
 import re
+import tempfile
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core.storage import LocalFileStorage
 from app.models import (
     CourierProfile,
     CourierStatus,
@@ -26,6 +28,7 @@ from app.modules.deliveries.service import (
     DeliveryConflictError,
     DeliveryForbiddenError,
     DeliveryService,
+    PhotoData,
 )
 
 WUSE = (9.07, 7.465)
@@ -100,6 +103,12 @@ class StubSession:
             if isinstance(obj, entity):
                 self._rows_for(entity).append(obj)
                 return
+
+    async def commit(self):
+        await self.flush()
+
+    async def rollback(self):
+        pass
 
     async def flush(self):
         for rows in (self.users, self.profiles, self.vehicles, self.deliveries, self.events):
@@ -199,9 +208,25 @@ def booking(**overrides) -> DeliveryCreate:
     return DeliveryCreate(**data)
 
 
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"routeflow-test-photo" + b"\xff\xd9"
+
+
 def make_service(redis=None):
     db = StubSession()
-    return DeliveryService(db, redis_client=redis if redis is not None else FakeRedis()), db
+    service = DeliveryService(
+        db,
+        redis_client=redis if redis is not None else FakeRedis(),
+        storage=LocalFileStorage(tempfile.mkdtemp(prefix="routeflow-test-uploads-")),
+    )
+    return service, db
+
+
+def upload(service, delivery_id, user, role, kind):
+    return run(
+        service.upload_photo(
+            uuid.UUID(delivery_id), user.id, role, kind, PhotoData(JPEG_BYTES, "image/jpeg")
+        )
+    )
 
 
 def create(service, customer, **overrides):
@@ -389,6 +414,8 @@ def test_full_lifecycle_with_codes_and_events():
 
     arrived = run(service.arrive_at_pickup(delivery_id, courier.id))
     assert arrived.arrived_pickup_at is not None
+    with_photo = upload(service, delivery.id, courier, "courier", "pickup")
+    assert with_photo.pickup_photo_url.startswith("/v1/files/deliveries/")
 
     wrong = "0000" if delivery.pickup_code != "0000" else "1111"
     with pytest.raises(ValueError, match="does not match.*4 tries left"):
@@ -411,6 +438,7 @@ def test_full_lifecycle_with_codes_and_events():
 
     transit = run(service.start_transit(delivery_id, courier.id))
     assert transit.status == "in_transit"
+    upload(service, delivery.id, courier, "courier", "proof")
 
     wrong_receiver = "0000" if delivery.receiver_code != "0000" else "1111"
     with pytest.raises(ValueError, match="does not match"):
@@ -445,6 +473,7 @@ def test_pickup_without_arrive_step_still_works():
     courier = make_courier(db)
     delivery = create(service, customer)
     run(service.accept_delivery(uuid.UUID(delivery.id), courier.id))
+    upload(service, delivery.id, courier, "courier", "pickup")
     picked = run(
         service.pickup_delivery(
             uuid.UUID(delivery.id), courier.id,
@@ -460,6 +489,7 @@ def test_code_lockout_after_five_wrong_tries():
     courier = make_courier(db)
     delivery = create(service, customer)
     run(service.accept_delivery(uuid.UUID(delivery.id), courier.id))
+    upload(service, delivery.id, courier, "courier", "pickup")
     wrong = "0000" if delivery.pickup_code != "0000" else "1111"
     for _ in range(4):
         with pytest.raises(ValueError, match="does not match"):
@@ -518,6 +548,7 @@ def test_customer_cancel_and_courier_cannot_cancel_after_pickup():
     courier = make_courier(db)
     delivery = create(service, customer)
     run(service.accept_delivery(uuid.UUID(delivery.id), courier.id))
+    upload(service, delivery.id, courier, "courier", "pickup")
     run(
         service.pickup_delivery(
             uuid.UUID(delivery.id), courier.id,

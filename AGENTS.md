@@ -79,8 +79,12 @@ the API is running and fall back to labelled example prices when it is not.
 Phone OTP auth is wired (customer and rider onboarding, pending-approval
 state; document photo upload not built yet, so never fake an upload).
 Delivery creation, rider accept, and pickup/receiver codes are wired end
-to end with 5-second polling (WebSocket live location and photo proof are
-next; never fake a booking, a rider, or a photo when the API is offline).
+to end, with authenticated WebSocket live tracking (status + rider
+location; polling/REST fallback) and photo proof (customer parcel photo
+optional; rider pickup + delivery photos are required gates). Never fake
+a booking, a rider, a live marker, or a photo when the API is offline.
+Rider document upload is still not built and must not reuse the delivery
+photo endpoint.
 Codes are shown only to the customer who booked; the API never sends them
 to the rider. Guests may browse and price a delivery; requesting a rider
 requires sign-in. The default rates behind the quote endpoint are
@@ -141,8 +145,9 @@ assigned | picked_up | in_transit -> failed (receiver unreachable, etc.)
   win one delivery. A rider has at most one active delivery in v1.
 - `POST` requests that create deliveries or payments require an
   `Idempotency-Key`.
-- Pickup requires the pickup code; completion requires the receiver code
-  (and a delivery photo once photo upload exists). Codes are shown only to
+- Pickup requires the pickup code and an uploaded pickup photo;
+  completion requires the receiver code and an uploaded delivery photo.
+  Client-supplied photo URLs are never trusted. Codes are shown only to
   the customer, compared in constant time, and wrong-code attempts are
   limited via Redis when it is available.
 - Matching only notifies; an unaccepted request stays open for the matching

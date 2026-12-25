@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.live.schemas import CourierLocation
+
 
 class DeliveryCreate(BaseModel):
     pickup_lat: float = Field(..., ge=-90, le=90)
@@ -21,7 +23,6 @@ class DeliveryCreate(BaseModel):
     receiver_name: str = Field(..., min_length=1, max_length=100)
     receiver_phone: str = Field(..., min_length=7, max_length=20)
     gate_instruction: str | None = Field(None, max_length=500)
-    pickup_photo_url: str | None = Field(None, max_length=500)
     who_pays: str = Field("sender", pattern=r"^(sender|receiver)$")
     payment_method: str = Field(
         "cash_on_delivery", pattern=r"^(cash|card|transfer|cash_on_delivery)$"
@@ -77,6 +78,10 @@ class DeliveryResponse(BaseModel):
     cancelled_by_role: str | None
     courier: dict | None = None
     vehicle: dict | None = None
+    # Latest rider position, only while the delivery is active
+    # (assigned..in_transit) and only for the customer, the assigned
+    # rider, or an admin. Null when no fresh position is known.
+    courier_location: CourierLocation | None = None
 
 
 class CancelDeliveryRequest(BaseModel):
@@ -92,8 +97,10 @@ class CodeVerifyRequest(BaseModel):
 
 
 class DeliverRequest(BaseModel):
+    # No proof_photo_url: a client-supplied URL is never trusted. The
+    # rider uploads the delivery photo via POST /deliveries/{id}/photos
+    # first, and completion checks that uploaded photo exists.
     receiver_code: str = Field(..., pattern=r"^\d{4}$")
-    proof_photo_url: str | None = Field(None, max_length=500)
 
 
 class AvailableDeliveryResponse(BaseModel):

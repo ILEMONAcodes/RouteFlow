@@ -21,14 +21,21 @@ delivery, and cash-on-delivery records for shops.
 |---|---|
 | Customer PWA, rider mode, desktop dashboard | Customer + rider flows wired to the API; desktop dashboard still example data |
 | Backend (FastAPI) | Dispatch modules: deliveries, couriers, customers, quotes, auth |
-| Frontend ↔ backend wiring | Live quotes, phone OTP auth, and real delivery creation / rider accept / pickup + receiver codes, with 5-second polling (WebSocket tracking is next) |
+| Frontend ↔ backend wiring | Live quotes, phone OTP auth, real delivery creation / rider accept / pickup + receiver codes, WebSocket live tracking + photo proof, with polling fallback |
 | Auth | Phone OTP sign-in wired for customers/shops and riders, with onboarding and admin approval state; guests can browse and get prices, sign-in is required to request a rider |
-| Payments, photo proof, live location | Planned (Paystack/COD ledger, photo upload, WebSocket) |
+| Photo proof, live location | Wired: rider pickup + delivery photos are required gates; live rider marker over WebSocket with REST/polling fallback |
+| Payments | Planned (Paystack/COD ledger, commission, payouts) |
 | Service worker / offline PWA | Planned |
 
 Signed-in customers book real deliveries and approved online riders accept
-real jobs; the customer screen polls the delivery every 5 seconds and the
-rider screen polls available requests. Pickup and receiver codes are only
+real jobs. Status and rider-location updates stream over an authenticated
+WebSocket (`/v1/ws`); a safety poll runs every 5 seconds when the socket is
+down and relaxes to 20 seconds while it is connected, and the rider screen
+still polls available requests (the socket carries only the rider's own
+active job). Rider location is shared only with that delivery's customer,
+only while the delivery is active, and stops when it ends. A browser
+cannot send location with the screen off, so riders must keep the app open
+and online while delivering until the native wrapper exists. Pickup and receiver codes are only
 ever shown to the customer who booked — the API never sends them to the
 rider, who must ask for them in person. An unaccepted instant request
 stays open for the matching window (15 minutes by default), then expires;
@@ -69,13 +76,20 @@ python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
 ## What the app does
 
 - **Customer flow** (`/`): onboarding, home with Instant and Schedule
-  delivery cards, 3-step booking (route + vehicle → parcel details → price
-  summary), real delivery creation, finding-rider and tracking screens that
-  poll the API, pickup/receiver codes, delivered receipt. Rating saving and
-  photo proof are not wired yet and say so in the UI.
+  delivery cards, 3-step booking (route + vehicle → parcel details →
+  price summary), optional parcel photo (uploads after booking; a photo
+  failure never blocks the delivery), real delivery creation,
+  finding-rider and live tracking screens (real rider marker when the
+  rider is sharing location, an honest "waiting" note when not),
+  pickup/receiver codes, delivered receipt with the real pickup and
+  delivery photos. Rating saving and share tracking are not wired yet
+  and say so in the UI.
 - **Rider mode** (switch on the home screen): approved online riders poll
   real Available Requests (Accept is atomic; Reject just hides the request
-  on that phone), then arrive → pickup code → on my way → receiver code.
+  on that phone), share GPS while online (socket first, REST fallback),
+  then arrive → pickup photo → pickup code → on my way → delivery photo
+  → receiver code. Both photos are required: the API refuses pickup
+  without a pickup photo and completion without a delivery photo.
   Dropping a job before pickup releases it to other riders. Guest and
   unapproved riders see labelled example requests; earnings and bookings
   are still examples.
@@ -86,17 +100,23 @@ python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
 
 Every delivery has landmark-friendly pickup and drop-off, package type and
 quantity, receiver name and phone, a gate/estate instruction, vehicle type,
-an upfront price breakdown, a pickup code, and a receiver code. Photo proof
-joins in the next phase. The receiver code is shared only when the parcel
-arrives.
+an upfront price breakdown, a pickup code, a receiver code, and pickup +
+delivery photo proof. The receiver code is shared only when the parcel
+arrives. Photos are private: stored under random keys (never public
+URLs), served by short-lived signed links from S3 in production or an
+authenticated endpoint for local development storage, and only to the
+customer who booked, the assigned rider, or an admin. Client-supplied
+photo URLs are never trusted. EXIF/location metadata is not stripped
+yet — that is a launch TODO (see below).
 
 ## Stack
 
 - **Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 (async),
   Alembic, PostgreSQL with PostGIS, Redis, ARQ
 - **Frontend:** Next.js 14 App Router, TypeScript, Tailwind CSS, Phosphor icons
-- **Services (planned, behind interfaces):** Termii SMS OTP, Paystack
-  payments, maps/routing provider, S3-compatible storage
+- **Services (behind interfaces):** Termii SMS OTP, S3-compatible photo
+  storage (local disk in development); planned: Paystack payments,
+  maps/routing provider
 
 ## Structure
 
@@ -105,9 +125,10 @@ RouteFlow/
   apps/
     api/                  FastAPI backend
       app/
-        core/             config, security, db, redis
+        core/             config, security, db, redis, events, storage
         models/           user, courier, delivery, pricing, payment, rating, safety
         modules/          auth, customers, couriers, deliveries, pricing,
+                          live (WebSocket + location), files (local photos),
                           payments, ratings, safety, admin
       migrations/         Alembic — initial migration is the dispatch schema
     web/                  Next.js frontend
@@ -115,7 +136,7 @@ RouteFlow/
         app/              / customer + rider PWA, /dashboard
         features/dispatch/  DispatchApp (customer/rider), Dashboard
         components/       Logo, AbujaMap
-        lib/              money (kobo), api (quote + auth + delivery clients), mock prototype data
+        lib/              money (kobo), api (quote/auth/delivery/live clients), mock prototype data
       public/             manifest, PWA icons, Abuja hero image
   docker-compose.yml
   AGENTS.md               product, design, and engineering rules
@@ -172,9 +193,10 @@ poetry run alembic upgrade head
 ```
 
 > The initial Alembic migration was rewritten for the dispatch schema while
-> the product is pre-launch. Existing local databases must be recreated
-> before running `alembic upgrade head`; do not upgrade an old local
-> database in place.
+> the product is pre-launch (it now also includes the `photo_uploaded`
+> delivery-event type). Existing local databases must be recreated before
+> running `alembic upgrade head`; do not upgrade an old local database in
+> place.
 
 ## Test a real delivery locally (two browsers)
 
@@ -200,19 +222,32 @@ the API console (`docker-compose logs -f api`).
 
    With Docker, run it inside the API container instead:
    `docker-compose exec api python -m scripts.dev_approve_courier --phone 08035550142`
-3. Back in the rider browser, refresh and tap **Go online** (allow
-   location, or it will refuse). You should see “No requests right now”.
+3. Back in the rider browser, refresh and tap **Go online** and allow
+   location. Keep this tab open and in front — the browser stops sending
+   location when the screen is off or the tab is backgrounded for long.
+   To fake a moving rider on desktop, use Chrome DevTools → Sensors →
+   Geolocation override and change the coordinates; use Abuja coordinates
+   (for example 9.070, 7.465 for Wuse) or the server will reject them as
+   outside the FCT. You should see “No requests right now” and a “Live”
+   note.
 4. **Customer browser**: sign in with the other phone number, book an
    instant delivery (for example Wuse Market → Gwarimpa Estate gate, bike),
-   and tap **Request rider**. The finding screen is live — no fake rider.
+   optionally add a parcel photo in step 2, and tap **Request rider**.
+   The finding screen is live — no fake rider.
 5. The request appears in the rider browser within a few seconds. Tap
-   **Accept**. The customer screen now shows the rider name/plate and the
-   pickup + receiver codes. The rider never sees the codes in the app.
-6. Rider: **I have arrived**, then enter the pickup code from the customer
-   screen, then **I am on my way**. Customer timeline updates by polling.
-7. Rider: enter the receiver code from the customer screen and tap
-   **Complete delivery**. The customer sees the delivered receipt with the
-   server total.
+   **Accept**. The customer screen shows “Live”, the rider name/plate,
+   the pickup + receiver codes, and the rider marker once location
+   arrives (change the DevTools geolocation to watch it glide). The
+   rider never sees the codes in the app.
+6. Rider: **I have arrived**, **Take pickup photo** (any JPEG/PNG/WebP;
+   on desktop this opens a file picker), then enter the pickup code from
+   the customer screen — Confirm stays disabled until the photo is
+   saved — then **I am on my way**. The customer timeline updates live;
+   stop the API's WebSocket path or go offline in DevTools to watch the
+   “Reconnecting…” state and polling fallback.
+7. Rider: **Take delivery photo**, enter the receiver code from the
+   customer screen, and tap **Complete delivery**. The customer sees the
+   delivered receipt with the server total and both real photos.
 
 Things worth trying: wrong codes (attempts are limited when Redis is
 running), rider dropping the job before pickup (it returns to available
@@ -231,6 +266,10 @@ GET  /v1/deliveries/available    GET  /v1/deliveries/mine/active
 POST /v1/deliveries/{id}/accept  POST /v1/deliveries/{id}/arrive
 POST /v1/deliveries/{id}/pickup  POST /v1/deliveries/{id}/in-transit
 POST /v1/deliveries/{id}/complete POST /v1/deliveries/{id}/cancel
+POST /v1/deliveries/{id}/photos  (multipart: kind=parcel|pickup|proof)
+WS   /v1/ws                      (auth first message, then subscribe/location)
+POST /v1/couriers/location       (REST fallback for rider location)
+GET  /v1/files/{key}             (local-dev photos only; S3 uses signed URLs)
 /v1/customers   /v1/couriers   /v1/payments   /v1/ratings
 /v1/safety      /v1/admin/*
 ```
@@ -277,10 +316,12 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 2. ✅ Repo cleanup and backend rename to dispatch
 3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon
 4. ✅ Phone OTP auth, shop/rider onboarding, admin approval state (document photo upload and admin dashboard still to come)
-5. 🚧 Real delivery creation, rider accept, pickup/receiver codes, polling tracking; still to do — photo proof, WebSocket live location, notifications
-6. Paystack payments, cash-on-delivery ledger, commission, payouts
-7. Ratings, share tracking, notifications, admin tools
-8. Service worker/offline support; rider app wrapper for background location
+5. ✅ Real delivery creation, rider accept, pickup/receiver codes
+6. ✅ WebSocket live tracking + photo proof (polling/REST fallback; rider
+   document upload is separate and still to come)
+7. Paystack payments, cash-on-delivery ledger, commission, payouts
+8. Ratings, share tracking, notifications, admin tools
+9. Service worker/offline support; rider app wrapper for background location
 
 A browser cannot reliably send location while the screen is off, so before
 real riders rely on it, the rider app needs a Capacitor/native wrapper with
@@ -294,6 +335,16 @@ background location.
   only when approved and no document is expired.
 - Nigeria Data Protection Act 2023: consent, privacy notice, limited
   retention, account deletion.
+- Photo storage: production needs a **private** S3 bucket
+  (`S3_ACCESS_KEY` + `S3_SECRET_KEY`, plus `S3_BUCKET`/`S3_REGION` and
+  `S3_ENDPOINT` for S3-compatible providers); uploads fail loudly without
+  it rather than writing to local disk. Local development stores photos
+  under `UPLOAD_DIR` (default `uploads/` in `apps/api`, gitignored) and
+  serves them only through the authenticated file endpoint.
+- Strip EXIF/location metadata from uploaded photos before launch
+  (needs an image library such as Pillow; not done yet, so do not claim
+  it). Redis is required in production for multi-instance live events,
+  refresh-token revocation, and code attempt limits.
 
 ## License
 

@@ -547,7 +547,7 @@ export default function AuthFlow({
             })}
           </ul>
           <p className="helper mt-3">
-            Photo upload is not ready yet, so there is nothing to send from here today.
+            Document upload is not ready yet, so there is nothing to send from here today. Delivery photos work separately once you are approved.
             We will ask for these before your first job — please do not ride on an
             expired licence or insurance.
           </p>
