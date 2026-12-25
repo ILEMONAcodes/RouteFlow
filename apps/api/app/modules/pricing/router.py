@@ -27,7 +27,9 @@ async def get_quote(
     try:
         return await service.get_quote(data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from None
 
 
 @router.get("/price-rules", response_model=list[PriceRuleResponse])
@@ -51,7 +53,9 @@ async def create_price_rule(
     try:
         return await service.create_price_rule(data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from None
 
 
 @router.put("/price-rules/{vehicle_type}", response_model=PriceRuleResponse)
@@ -66,4 +70,6 @@ async def update_price_rule(
     try:
         return await service.update_price_rule(vehicle_type, data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from None

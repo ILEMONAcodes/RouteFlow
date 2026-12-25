@@ -24,13 +24,20 @@ delivery, and cash-on-delivery records for shops.
 |---|---|
 | Customer PWA, rider mode, desktop dashboard | Built, with example data |
 | Backend (FastAPI) | Renamed to dispatch: deliveries, couriers, customers, quotes |
-| Frontend ↔ backend wiring | Not yet — next phase |
+| Frontend ↔ backend wiring | Booking + dashboard pricing call the live quote API, with labelled example-price fallback when it is offline |
 | Auth, payments, live tracking | Planned (phone OTP, Paystack, WebSocket) |
 | Service worker / offline PWA | Planned |
 
-Prices, riders, and jobs in the UI are prototype examples
-(`apps/web/src/lib/mock/dispatch.ts`), not real rates or live operations.
-The map is a stylized SVG until a maps provider is wired in.
+Riders and jobs in the UI are still prototype examples
+(`apps/web/src/lib/mock/dispatch.ts`), not live operations. Prices come from
+`POST /v1/pricing/quotes` when the backend is running; when it is not, the
+booking flow falls back to clearly labelled example prices. The rates behind
+the quote endpoint are placeholder examples matching the prototype — the
+owner must set real rates in the `price_rules` table before launch. Quote
+distance is estimated road distance (straight line scaled by a road factor)
+until a routing provider is wired in, and the FCT check uses an approximate
+bounding box until the PostGIS service-area polygon is seeded. The map is a
+stylized SVG until a maps provider is wired in.
 
 ## What the app does
 
@@ -75,7 +82,7 @@ RouteFlow/
         app/              / customer + rider PWA, /dashboard
         features/dispatch/  DispatchApp (customer/rider), Dashboard
         components/       Logo, AbujaMap
-        lib/              money (kobo), mock prototype data
+        lib/              money (kobo), api (quote client), mock prototype data
       public/             manifest, PWA icons, Abuja hero image
   docker-compose.yml
   AGENTS.md               product, design, and engineering rules
@@ -89,6 +96,11 @@ Backend code calls the rider a `courier` for clarity; the UI says rider.
 npm install          # from the repo root (workspaces)
 npm run dev:web      # http://localhost:3000
 ```
+
+For live prices, also run the backend (see Docker below) and, if it is not
+on `http://localhost:8000`, copy `apps/web/.env.local.example` to
+`apps/web/.env.local` and set `NEXT_PUBLIC_API_URL`. Without the backend,
+the booking flow still works with labelled example prices.
 
 Open `/` for the customer/rider PWA and `/dashboard` for the desktop
 dispatch dashboard. On a phone-sized screen the PWA fills the screen; on
@@ -184,7 +196,7 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 
 1. ✅ Dispatch PWA, rider mode, desktop dashboard (example data)
 2. ✅ Repo cleanup and backend rename to dispatch
-3. Wire the UI to the backend: real quote rates, FCT boundary check
+3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon, delivery creation
 4. Phone OTP auth, shop/rider onboarding, admin approval
 5. Matching, delivery lifecycle, codes, photo proof, WebSocket tracking
 6. Paystack payments, cash-on-delivery ledger, commission, payouts

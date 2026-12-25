@@ -1,8 +1,8 @@
 /**
  * Prototype data for the dispatch UI (phase 1).
  * Everything here is example data so the flow can be reviewed end to end.
- * Prices are prototype pricing only — real rates come from the API quote
- * endpoint once the backend delivery module exists. Money is kobo.
+ * Prices here are the offline fallback for the booking flow; live prices
+ * come from POST /v1/pricing/quotes when the API is running. Money is kobo.
  */
 
 export type VehicleType = "bike" | "car" | "van";
@@ -25,19 +25,22 @@ export interface AreaPoint {
   /** Position on the stylized map, viewBox 0 0 400 320. */
   mapX: number;
   mapY: number;
+  /** Approximate centre of the area, used for live quote requests. */
+  lat: number;
+  lng: number;
 }
 
 export const AREAS: AreaPoint[] = [
-  { name: "Gwarimpa", x: -6, y: 5, mapX: 62, mapY: 58 },
-  { name: "Berger", x: -4, y: 3, mapX: 118, mapY: 96 },
-  { name: "Jabi", x: -3, y: 2, mapX: 140, mapY: 128 },
-  { name: "Wuse", x: 0, y: 0, mapX: 205, mapY: 165 },
-  { name: "Banex", x: 1, y: 1, mapX: 228, mapY: 142 },
-  { name: "Maitama", x: 2, y: 2.5, mapX: 258, mapY: 104 },
-  { name: "Asokoro", x: 4, y: 0, mapX: 318, mapY: 168 },
-  { name: "Garki", x: 1, y: -2, mapX: 232, mapY: 212 },
-  { name: "Area 1", x: 1, y: -3.5, mapX: 238, mapY: 248 },
-  { name: "Lugbe", x: -2, y: -9, mapX: 150, mapY: 292 },
+  { name: "Gwarimpa", x: -6, y: 5, mapX: 62, mapY: 58, lat: 9.109, lng: 7.406 },
+  { name: "Berger", x: -4, y: 3, mapX: 118, mapY: 96, lat: 9.064, lng: 7.434 },
+  { name: "Jabi", x: -3, y: 2, mapX: 140, mapY: 128, lat: 9.068, lng: 7.424 },
+  { name: "Wuse", x: 0, y: 0, mapX: 205, mapY: 165, lat: 9.07, lng: 7.465 },
+  { name: "Banex", x: 1, y: 1, mapX: 228, mapY: 142, lat: 9.082, lng: 7.487 },
+  { name: "Maitama", x: 2, y: 2.5, mapX: 258, mapY: 104, lat: 9.09, lng: 7.495 },
+  { name: "Asokoro", x: 4, y: 0, mapX: 318, mapY: 168, lat: 9.042, lng: 7.526 },
+  { name: "Garki", x: 1, y: -2, mapX: 232, mapY: 212, lat: 9.032, lng: 7.491 },
+  { name: "Area 1", x: 1, y: -3.5, mapX: 238, mapY: 248, lat: 9.034, lng: 7.476 },
+  { name: "Lugbe", x: -2, y: -9, mapX: 150, mapY: 292, lat: 8.977, lng: 7.373 },
 ];
 
 export const LANDMARKS = [
@@ -57,6 +60,19 @@ export function findArea(text: string): AreaPoint {
     AREAS.find((a) => lower.includes(a.name.toLowerCase())) ??
     AREAS.find((a) => a.name === "Wuse")!
   );
+}
+
+/**
+ * Resolve free text to a known Abuja area for a live quote, or null when the
+ * text matches no known area. Longest name wins so "Banex Plaza, Wuse 2"
+ * resolves to Banex, not Wuse.
+ */
+export function resolveArea(text: string): AreaPoint | null {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return null;
+  const matches = AREAS.filter((a) => lower.includes(a.name.toLowerCase()));
+  if (matches.length === 0) return null;
+  return matches.sort((a, b) => b.name.length - a.name.length)[0];
 }
 
 export function estimateDistanceKm(pickup: string, dropoff: string): number {
@@ -85,11 +101,17 @@ export interface Quote {
   etaMins: [number, number];
   baseKobo: number;
   distanceKobo: number;
+  /** Per-minute charge; 0 with current rates. */
+  timeKobo: number;
+  /** Added when the minimum fare applies; 0 otherwise. */
+  minimumAdjustmentKobo: number;
   serviceKobo: number;
+  /** Difference from rounding the total to the nearest ₦50; can be negative. */
+  roundingAdjustmentKobo: number;
   totalKobo: number;
 }
 
-/** Prototype quote. Replace with POST /quotes when the API is wired. */
+/** Offline fallback quote with prototype rates, used when the API is unreachable. */
 export function quoteFor(pickup: string, dropoff: string, vehicle: VehicleType): Quote {
   const v = VEHICLES.find((x) => x.id === vehicle) ?? VEHICLES[0];
   const distanceKm = estimateDistanceKm(pickup, dropoff);
@@ -102,7 +124,10 @@ export function quoteFor(pickup: string, dropoff: string, vehicle: VehicleType):
     etaMins: [mins, mins + 9],
     baseKobo: v.baseKobo,
     distanceKobo,
+    timeKobo: 0,
+    minimumAdjustmentKobo: 0,
     serviceKobo: SERVICE_FEE_KOBO,
+    roundingAdjustmentKobo: totalKobo - raw,
     totalKobo,
   };
 }

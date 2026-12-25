@@ -62,6 +62,8 @@ unfixable = ["T20"]
 "app/main.py" = ["B008"]
 # Alembic migrations are generated-style schema snapshots.
 "migrations/versions/*.py" = ["E501"]
+# Tests assert exact kobo amounts; named constants would hide the expected values.
+"tests/*.py" = ["PLR2004"]
 
 [tool.ruff.format]
 quote-style = "double"
