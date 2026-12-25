@@ -24,7 +24,10 @@ async def get_profile(
 ):
     if token_data.role != "customer":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer access required")
-    return await service.get_profile(token_data.sub)
+    try:
+        return await service.get_profile(token_data.sub)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
 
 
 @router.put("/me", response_model=CustomerProfileResponse)
@@ -35,7 +38,10 @@ async def update_profile(
 ):
     if token_data.role != "customer":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer access required")
-    return await service.update_profile(token_data.sub, data)
+    try:
+        return await service.update_profile(token_data.sub, data)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
 
 
 @router.get("/me/deliveries", response_model=list[DeliveryHistoryItem])

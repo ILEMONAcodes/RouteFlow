@@ -22,7 +22,8 @@ delivery, and cash-on-delivery records for shops.
 | Customer PWA, rider mode, desktop dashboard | Built, with example data |
 | Backend (FastAPI) | Renamed to dispatch: deliveries, couriers, customers, quotes |
 | Frontend ↔ backend wiring | Booking + dashboard pricing call the live quote API, with labelled example-price fallback when it is offline |
-| Auth, payments, live tracking | Planned (phone OTP, Paystack, WebSocket) |
+| Auth | Phone OTP sign-in wired for customers/shops and riders, with onboarding and admin approval state; guests can browse and get prices, sign-in is required to request a rider |
+| Payments, live tracking | Planned (Paystack, WebSocket) |
 | Service worker / offline PWA | Planned |
 
 Riders and jobs in the UI are still prototype examples
@@ -35,6 +36,27 @@ distance is estimated road distance (straight line scaled by a road factor)
 until a routing provider is wired in, and the FCT check uses an approximate
 bounding box until the PostGIS service-area polygon is seeded. The map is a
 stylized SVG until a maps provider is wired in.
+
+Sign-in uses a 6-digit SMS code (5-minute expiry, 5 tries, resend cooldown
+and an hourly cap per number). Nigerian numbers are accepted as `0803…`,
+`234…`, or `+234…`. The access token is kept in memory in the browser; the
+refresh token is an httpOnly cookie, rotated on refresh and revoked
+server-side when Redis is available (without Redis, a rotated or
+logged-out refresh token stays valid until it expires — run Redis in
+production). In development with no `TERMII_API_KEY`, the code is printed
+to the API console so sign-in can be tested; in production with no Termii
+key, requesting a code fails instead of printing it. Real SMS needs
+`TERMII_API_KEY` and an approved `TERMII_SENDER_ID`. Rider document photo
+upload is not built yet: riders complete licence/vehicle details, see the
+documents that will be required, and stay in a pending-approval state —
+the API refuses to let an unapproved rider go online. Admin accounts
+cannot self-register; create one with the operator script (admin sign-in
+arrives with the admin dashboard phase, so for now admin is API/seed only):
+
+```bash
+cd apps/api
+python -m scripts.create_admin --phone 08035550142 --name "Ops Lead"
+```
 
 ## What the app does
 
@@ -79,7 +101,7 @@ RouteFlow/
         app/              / customer + rider PWA, /dashboard
         features/dispatch/  DispatchApp (customer/rider), Dashboard
         components/       Logo, AbujaMap
-        lib/              money (kobo), api (quote client), mock prototype data
+        lib/              money (kobo), api (quote + auth clients), mock prototype data
       public/             manifest, PWA icons, Abuja hero image
   docker-compose.yml
   AGENTS.md               product, design, and engineering rules
@@ -94,10 +116,12 @@ npm install          # from the repo root (workspaces)
 npm run dev:web      # http://localhost:3000
 ```
 
-For live prices, also run the backend (see Docker below) and, if it is not
-on `http://localhost:8000`, copy `apps/web/.env.local.example` to
-`apps/web/.env.local` and set `NEXT_PUBLIC_API_URL`. Without the backend,
-the booking flow still works with labelled example prices.
+For live prices and sign-in, also run the backend (see Docker below) and,
+if it is not on `http://localhost:8000`, copy `apps/web/.env.local.example`
+to `apps/web/.env.local` and set `NEXT_PUBLIC_API_URL`. Without the
+backend, the app still works as a guest with labelled example prices, and
+sign-in shows a plain offline message. In development the OTP code appears
+in the API console log.
 
 Open `/` for the customer/rider PWA and `/dashboard` for the desktop
 dispatch dashboard. On a phone-sized screen the PWA fills the screen; on
@@ -194,7 +218,7 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 1. ✅ Dispatch PWA, rider mode, desktop dashboard (example data)
 2. ✅ Repo cleanup and backend rename to dispatch
 3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon, delivery creation
-4. Phone OTP auth, shop/rider onboarding, admin approval
+4. ✅ Phone OTP auth, shop/rider onboarding, admin approval state (document photo upload and admin dashboard still to come)
 5. Matching, delivery lifecycle, codes, photo proof, WebSocket tracking
 6. Paystack payments, cash-on-delivery ledger, commission, payouts
 7. Ratings, share tracking, notifications, admin tools

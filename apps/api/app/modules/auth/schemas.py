@@ -1,16 +1,33 @@
-from pydantic import BaseModel, Field
-from pydantic.config import ConfigDict
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.modules.auth.phone import normalize_phone
+
+# Admin is deliberately absent: admins are created by an operator script,
+# never by self-registering through OTP.
+AuthRole = Literal["customer", "courier"]
 
 
 class OTPRequest(BaseModel):
-    phone: str = Field(..., pattern=r"^\+?234\d{10}$")
-    role: str = Field(..., pattern=r"^(customer|courier)$")
+    phone: str
+    role: AuthRole
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize(cls, value: str) -> str:
+        return normalize_phone(value)
 
 
 class OTPVerify(BaseModel):
-    phone: str = Field(..., pattern=r"^\+?234\d{10}$")
+    phone: str
     code: str = Field(..., pattern=r"^\d{6}$")
-    role: str = Field(..., pattern=r"^(customer|courier)$")
+    role: AuthRole
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize(cls, value: str) -> str:
+        return normalize_phone(value)
 
 
 class TokenResponse(BaseModel):
@@ -22,10 +39,6 @@ class TokenResponse(BaseModel):
     user_id: str
     role: str
     is_new_user: bool
-
-
-class RefreshRequest(BaseModel):
-    pass
 
 
 class UserProfile(BaseModel):

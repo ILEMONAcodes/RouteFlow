@@ -31,7 +31,7 @@ async def onboard_courier(
     try:
         return await service.onboard_courier(token_data.sub, data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.get("/me", response_model=CourierProfileResponse)
@@ -41,7 +41,10 @@ async def get_profile(
 ):
     if token_data.role != "courier":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Courier access required")
-    return await service.get_profile(token_data.sub)
+    try:
+        return await service.get_profile(token_data.sub)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
 
 
 @router.post("/documents", response_model=CourierDocumentResponse, status_code=status.HTTP_201_CREATED)
@@ -55,7 +58,7 @@ async def upload_document(
     try:
         return await service.upload_document(token_data.sub, data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.put("/availability", response_model=CourierProfileResponse)
@@ -69,7 +72,7 @@ async def update_availability(
     try:
         return await service.update_availability(token_data.sub, data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.get("/earnings", response_model=EarningsResponse)
@@ -79,4 +82,7 @@ async def get_earnings(
 ):
     if token_data.role != "courier":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Courier access required")
-    return await service.get_earnings(token_data.sub)
+    try:
+        return await service.get_earnings(token_data.sub)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e

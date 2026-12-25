@@ -1,8 +1,13 @@
+import contextlib
 import hashlib
-import random
+import hmac
+import math
+import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,118 +16,178 @@ from app.core.security import (
     clear_refresh_token_cookie,
     create_access_token,
     create_refresh_token,
+    decode_token,
     set_refresh_token_cookie,
 )
 from app.models import OTPCode, User, UserRole
+from app.modules.auth.phone import normalize_phone
 from app.modules.auth.schemas import OTPRequest, OTPVerify, TokenResponse, UserProfile
+from app.modules.auth.sms import SEND_FAILED_MESSAGE, SmsSender, SmsSendError, get_sms_sender
 
 settings = get_settings()
 
 OTP_TTL_MINUTES = 5
 OTP_MAX_ATTEMPTS = 5
 OTP_LENGTH = 6
+OTP_RESEND_COOLDOWN_SECONDS = 60
+OTP_MAX_REQUESTS_PER_HOUR = 5
+
+_ROLE_LABELS = {
+    UserRole.CUSTOMER: "customer",
+    UserRole.COURIER: "rider",
+    UserRole.ADMIN: "admin",
+}
+
+
+class AuthError(ValueError):
+    """Auth failure with an HTTP status; message is safe to show the user."""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 class AuthService:
-    def __init__(self, db: AsyncSession):
+    def __init__(
+        self,
+        db: AsyncSession,
+        sms_sender: SmsSender | None = None,
+        redis_client: Any = None,
+    ) -> None:
         self.db = db
+        self.sms_sender = sms_sender or get_sms_sender(settings)
+        self._redis_client = redis_client
 
     async def request_otp(self, data: OTPRequest) -> None:
-        phone = self._normalize_phone(data.phone)
-        UserRole(data.role)  # validate role early
+        phone = normalize_phone(data.phone)
+        role = UserRole(data.role)
+        now = datetime.now(UTC)
 
-        await self._cleanup_expired_otps(phone)
+        existing_user = await self._get_user_by_phone(phone)
+        if existing_user and existing_user.role != role:
+            label = _ROLE_LABELS[existing_user.role]
+            raise AuthError(
+                f"This phone is registered as a {label}. Please sign in as a {label}."
+            )
+        if existing_user and not existing_user.is_active:
+            raise AuthError("This account is not active. Please contact support.", 403)
 
-        existing = await self.db.execute(
-            select(OTPCode).where(OTPCode.phone == phone).order_by(OTPCode.created_at.desc())
-        )
-        recent_otp = existing.scalars().first()
-        if recent_otp and recent_otp.expires_at > datetime.now(UTC):
-            raise ValueError("OTP already sent. Please wait before requesting another.")
+        otps = await self._otps_for_phone(phone)
+        # Rows older than a day only exist for the hourly cap; drop them.
+        for otp in otps:
+            if _aware(otp.created_at) < now - timedelta(days=1):
+                await self.db.delete(otp)
+        otps = [o for o in otps if _aware(o.created_at) >= now - timedelta(days=1)]
+
+        recent = [o for o in otps if _aware(o.created_at) >= now - timedelta(hours=1)]
+        if len(recent) >= OTP_MAX_REQUESTS_PER_HOUR:
+            raise AuthError(
+                "Too many codes requested for this number. Please wait an hour and try again.",
+                429,
+            )
+        if otps:
+            latest_age = (now - _aware(otps[0].created_at)).total_seconds()
+            if latest_age < OTP_RESEND_COOLDOWN_SECONDS:
+                wait = math.ceil(OTP_RESEND_COOLDOWN_SECONDS - latest_age)
+                raise AuthError(
+                    f"A code was just sent. Please wait {wait} seconds before asking for another.",
+                    429,
+                )
 
         code = self._generate_otp()
-        code_hash = self._hash_otp(code)
-
         otp = OTPCode(
             phone=phone,
-            code_hash=code_hash,
-            expires_at=datetime.now(UTC) + timedelta(minutes=OTP_TTL_MINUTES),
+            code_hash=self._hash_otp(phone, code),
+            attempts=0,
+            expires_at=now + timedelta(minutes=OTP_TTL_MINUTES),
+            created_at=now,
         )
         self.db.add(otp)
         await self.db.flush()
 
-        await self._send_sms(phone, code)
+        try:
+            await self.sms_sender.send_otp(phone, code)
+        except SmsSendError:
+            # Do not leave a usable code behind when the SMS never arrived.
+            await self.db.delete(otp)
+            await self.db.flush()
+            raise
+        except Exception as exc:
+            await self.db.delete(otp)
+            await self.db.flush()
+            raise AuthError(SEND_FAILED_MESSAGE, 502) from exc
 
-    async def verify_otp(self, data: OTPVerify, response: __import__("fastapi").Response) -> TokenResponse:
-        phone = self._normalize_phone(data.phone)
+    async def verify_otp(self, data: OTPVerify, response: Response) -> TokenResponse:
+        phone = normalize_phone(data.phone)
         role = UserRole(data.role)
+        now = datetime.now(UTC)
 
-        result = await self.db.execute(
-            select(OTPCode)
-            .where(OTPCode.phone == phone)
-            .order_by(OTPCode.created_at.desc())
-        )
-        otp = result.scalars().first()
-
-        if not otp:
-            raise ValueError("No OTP found for this phone number")
+        otps = await self._otps_for_phone(phone)
+        if not otps:
+            raise AuthError("No code found for this number. Please request a new code.")
+        otp = otps[0]
 
         if otp.attempts >= OTP_MAX_ATTEMPTS:
-            raise ValueError("Too many attempts. Please request a new OTP.")
+            raise AuthError("Too many wrong tries. Please request a new code.", 429)
+        if _aware(otp.expires_at) < now:
+            raise AuthError("That code has expired. Please request a new one.")
 
-        if otp.expires_at < datetime.now(UTC):
-            raise ValueError("OTP has expired. Please request a new one.")
-
-        if not self._verify_otp(data.code, otp.code_hash):
+        if not hmac.compare_digest(self._hash_otp(phone, data.code), otp.code_hash):
             otp.attempts += 1
             await self.db.flush()
-            raise ValueError(f"Invalid OTP. {OTP_MAX_ATTEMPTS - otp.attempts} attempts remaining.")
+            remaining = OTP_MAX_ATTEMPTS - otp.attempts
+            if remaining <= 0:
+                raise AuthError("Too many wrong tries. Please request a new code.", 429)
+            raise AuthError(
+                f"That code is not correct. {remaining} "
+                f"{'try' if remaining == 1 else 'tries'} left."
+            )
 
-        user = await self._get_or_create_user(phone, role)
-        await self.db.delete(otp)
+        user, is_new_user = await self._get_or_create_user(phone, role)
+        # Single-use: every outstanding code for this phone dies on success.
+        for outstanding in otps:
+            await self.db.delete(outstanding)
+        await self.db.flush()
 
-        access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
-        refresh_token = create_refresh_token({"sub": str(user.id), "role": user.role.value})
-        set_refresh_token_cookie(response, refresh_token)
+        return self._issue_tokens(user, is_new_user, response)
 
-        return TokenResponse(
-            access_token=access_token,
-            expires_in=settings.access_token_expire_minutes * 60,
-            user_id=str(user.id),
-            role=user.role.value,
-            is_new_user=not user.is_verified,
-        )
-
-    async def refresh_token(self, refresh_token: str, response: __import__("fastapi").Response) -> TokenResponse:
-        from app.core.security import decode_token
-        token_data = decode_token(refresh_token)
-
+    async def refresh_token(self, refresh_token: str, response: Response) -> TokenResponse:
+        try:
+            token_data = decode_token(refresh_token)
+        except HTTPException as exc:
+            raise AuthError("Your session has expired. Please sign in again.", 401) from exc
         if token_data.type != "refresh":
-            raise ValueError("Invalid token type")
+            raise AuthError("Your session has expired. Please sign in again.", 401)
+        if await self._is_revoked(token_data.jti):
+            raise AuthError("Your session has expired. Please sign in again.", 401)
 
         user = await self.db.get(User, token_data.sub)
         if not user or not user.is_active:
-            raise ValueError("User not found or inactive")
+            raise AuthError("Your session has expired. Please sign in again.", 401)
 
-        access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
-        new_refresh_token = create_refresh_token({"sub": str(user.id), "role": user.role.value})
-        set_refresh_token_cookie(response, new_refresh_token)
+        # Rotation: the presented refresh token cannot be used again
+        # (enforced when Redis is available; see _revoke).
+        await self._revoke(token_data.jti, token_data.exp)
+        return self._issue_tokens(user, False, response)
 
-        return TokenResponse(
-            access_token=access_token,
-            expires_in=settings.access_token_expire_minutes * 60,
-            user_id=str(user.id),
-            role=user.role.value,
-            is_new_user=False,
-        )
-
-    async def logout(self, response: __import__("fastapi").Response) -> None:
+    async def logout(self, response: Response, refresh_token: str | None = None) -> None:
+        if refresh_token:
+            try:
+                token_data = decode_token(refresh_token)
+            except HTTPException:
+                token_data = None
+            if token_data is not None and token_data.type == "refresh":
+                await self._revoke(token_data.jti, token_data.exp)
         clear_refresh_token_cookie(response)
 
     async def get_profile(self, user_id: UUID) -> UserProfile:
         user = await self.db.get(User, user_id)
         if not user:
-            raise ValueError("User not found")
+            raise AuthError("User not found", 404)
         return UserProfile(
             id=str(user.id),
             phone=user.phone,
@@ -133,66 +198,87 @@ class AuthService:
             created_at=user.created_at.isoformat(),
         )
 
-    def _normalize_phone(self, phone: str) -> str:
-        phone = phone.sdelivery()
-        if phone.startswith("+"):
-            phone = phone[1:]
-        if phone.startswith("234"):
-            return f"+{phone}"
-        return f"+234{phone}"
-
-    def _generate_otp(self) -> str:
-        return "".join(str(random.randint(0, 9)) for _ in range(OTP_LENGTH))
-
-    def _hash_otp(self, code: str) -> str:
-        return hashlib.sha256(code.encode()).hexdigest()
-
-    def _verify_otp(self, code: str, code_hash: str) -> bool:
-        return self._hash_otp(code) == code_hash
-
-    async def _cleanup_expired_otps(self, phone: str) -> None:
-        from sqlalchemy import delete
-        await self.db.execute(
-            delete(OTPCode).where(
-                OTPCode.phone == phone,
-                OTPCode.expires_at < datetime.now(UTC),
-            )
+    def _issue_tokens(self, user: User, is_new_user: bool, response: Response) -> TokenResponse:
+        claims = {"sub": str(user.id), "role": user.role.value}
+        access_token = create_access_token(claims)
+        refresh_token = create_refresh_token(claims)
+        set_refresh_token_cookie(response, refresh_token)
+        return TokenResponse(
+            access_token=access_token,
+            expires_in=settings.access_token_expire_minutes * 60,
+            user_id=str(user.id),
+            role=user.role.value,
+            is_new_user=is_new_user,
         )
 
-    async def _send_sms(self, phone: str, code: str) -> None:
-        if settings.termii_api_key:
-            import httpx
-            async with httpx.AsyncClient() as client:
-                await client.post(
-                    "https://api.ng.termii.com/api/sms/send",
-                    json={
-                        "api_key": settings.termii_api_key,
-                        "to": phone.replace("+", ""),
-                        "from": settings.termii_sender_id,
-                        "sms": f"Your {settings.app_name} verification code is {code}. Valid for 5 minutes.",
-                        "type": "plain",
-                        "channel": "generic",
-                    },
-                    timeout=10.0,
-                )
-        else:
-            print(f"[DEV] OTP for {phone}: {code}")  # noqa: T201 - dev-only scaffold, remove before launch
+    async def _otps_for_phone(self, phone: str) -> list[OTPCode]:
+        result = await self.db.execute(
+            select(OTPCode).where(OTPCode.phone == phone).order_by(OTPCode.created_at.desc())
+        )
+        otps = list(result.scalars().all())
+        otps.sort(key=lambda o: _aware(o.created_at), reverse=True)
+        return otps
 
-    async def _get_or_create_user(self, phone: str, role: UserRole) -> User:
+    async def _get_user_by_phone(self, phone: str) -> User | None:
         result = await self.db.execute(select(User).where(User.phone == phone))
-        user = result.scalars().first()
+        return result.scalars().first()
 
+    async def _get_or_create_user(self, phone: str, role: UserRole) -> tuple[User, bool]:
+        user = await self._get_user_by_phone(phone)
         if user:
             if user.role != role:
-                raise ValueError(f"This phone is registered as a {user.role.value}. Please use the correct app.")
-            return user
+                label = _ROLE_LABELS[user.role]
+                raise AuthError(
+                    f"This phone is registered as a {label}. Please sign in as a {label}."
+                )
+            if not user.is_active:
+                raise AuthError("This account is not active. Please contact support.", 403)
+            return user, False
 
-        user = User(
-            phone=phone,
-            full_name="",
-            role=role,
-            is_verified=True,
-        )
+        user = User(phone=phone, full_name="", role=role, is_active=True, is_verified=True)
         self.db.add(user)
         await self.db.flush()
-        return user
+        return user, True
+
+    def _generate_otp(self) -> str:
+        return "".join(secrets.choice("0123456789") for _ in range(OTP_LENGTH))
+
+    def _hash_otp(self, phone: str, code: str) -> str:
+        # Keyed with the server secret and bound to the phone, so a leaked
+        # otp_codes table cannot be brute-forced offline per code.
+        return hmac.new(
+            settings.secret_key.encode(),
+            f"{phone}:{code}".encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
+    def _redis(self) -> Any:
+        if self._redis_client is not None:
+            return self._redis_client
+        from app.core.redis import get_redis_client
+
+        return get_redis_client()
+
+    async def _revoke(self, jti: str | None, expires_at: datetime) -> None:
+        # Best effort: without Redis there is no server-side denylist, so a
+        # rotated/logged-out refresh token stays valid until it expires.
+        # That limit is documented in the README; do not claim otherwise.
+        if not jti:
+            return
+        redis = self._redis()
+        if redis is None:
+            return
+        ttl = max(1, int((_aware(expires_at) - datetime.now(UTC)).total_seconds()))
+        with contextlib.suppress(Exception):
+            await redis.set(f"auth:revoked-refresh:{jti}", "1", ex=ttl)
+
+    async def _is_revoked(self, jti: str | None) -> bool:
+        if not jti:
+            return False
+        redis = self._redis()
+        if redis is None:
+            return False
+        try:
+            return bool(await redis.exists(f"auth:revoked-refresh:{jti}"))
+        except Exception:
+            return False
