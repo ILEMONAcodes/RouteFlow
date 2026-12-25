@@ -10,15 +10,28 @@ from decimal import ROUND_HALF_UP, Decimal
 
 OUTSIDE_FCT_MESSAGE = "We only operate within Abuja (FCT)."
 
-# Approximate bounding box for the Federal Capital Territory. This is only a
-# fallback for when no ServiceArea polygon has been seeded in PostGIS; the
-# seeded polygon replaces it when available. A box is coarser than the real
-# boundary, so points just outside the FCT near its edges can pass until the
-# polygon is seeded.
-FCT_MIN_LAT = 8.40
-FCT_MAX_LAT = 9.35
-FCT_MIN_LNG = 6.70
-FCT_MAX_LNG = 7.70
+# Simplified operational boundary for the Federal Capital Territory,
+# as (lng, lat) vertices. This is an APPROXIMATE polygon drawn from the
+# general extent of the FCT (Bwari/Kubwa north, Karshi/Nyanya east,
+# Abaji south, Gwagwalada/Kwali west) — it is not a survey boundary and
+# must be replaced with the authoritative polygon by ops before launch
+# (seed it with scripts/seed_service_area.py, or update these vertices).
+# It is used when no ServiceArea row is seeded in PostGIS; a seeded row
+# takes over the check via ST_Contains.
+FCT_POLYGON: tuple[tuple[float, float], ...] = (
+    (6.95, 8.90),
+    (7.15, 9.12),
+    (7.25, 9.30),
+    (7.40, 9.35),
+    (7.52, 9.25),
+    (7.62, 9.10),
+    (7.68, 8.95),
+    (7.60, 8.75),
+    (7.45, 8.58),
+    (7.25, 8.48),
+    (6.90, 8.42),
+    (6.78, 8.60),
+)
 
 # Straight-line distance underestimates Abuja road distance, so quotes scale
 # it by this factor until a routing provider is wired in.
@@ -154,10 +167,57 @@ def estimate_duration_min(distance_km: float) -> int:
     return max(10, round(distance_km * 2.6 + 8))
 
 
-def is_within_fct_bbox(lat: float, lng: float) -> bool:
-    return FCT_MIN_LAT <= lat <= FCT_MAX_LAT and FCT_MIN_LNG <= lng <= FCT_MAX_LNG
+_BOUNDARY_EPSILON = 1e-9
 
 
-def ensure_within_fct_bbox(lat: float, lng: float) -> None:
-    if not is_within_fct_bbox(lat, lng):
+def _on_segment(
+    lng: float, lat: float, a: tuple[float, float], b: tuple[float, float]
+) -> bool:
+    cross = (lng - a[0]) * (b[1] - a[1]) - (lat - a[1]) * (b[0] - a[0])
+    if abs(cross) > _BOUNDARY_EPSILON:
+        return False
+    return (
+        min(a[0], b[0]) - _BOUNDARY_EPSILON <= lng <= max(a[0], b[0]) + _BOUNDARY_EPSILON
+        and min(a[1], b[1]) - _BOUNDARY_EPSILON <= lat <= max(a[1], b[1]) + _BOUNDARY_EPSILON
+    )
+
+
+def point_in_polygon(
+    lat: float, lng: float, polygon: tuple[tuple[float, float], ...] = FCT_POLYGON
+) -> bool:
+    """Ray-casting point-in-polygon; boundary points count as inside."""
+    inside = False
+    count = len(polygon)
+    for i in range(count):
+        a = polygon[i]
+        b = polygon[(i + 1) % count]
+        if _on_segment(lng, lat, a, b):
+            return True
+        # Cast a ray east; count edge crossings with the half-open rule
+        # so vertices are not double-counted.
+        if (a[1] > lat) != (b[1] > lat):
+            crossing_lng = a[0] + (lat - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            if lng < crossing_lng:
+                inside = not inside
+    return inside
+
+
+def is_within_fct(lat: float, lng: float) -> bool:
+    return point_in_polygon(lat, lng)
+
+
+def ensure_within_fct(lat: float, lng: float) -> None:
+    if not is_within_fct(lat, lng):
         raise ValueError(OUTSIDE_FCT_MESSAGE)
+
+
+def fct_polygon_wkt() -> str:
+    """EWKT for seeding the PostGIS service_area row."""
+    ring = [*FCT_POLYGON, FCT_POLYGON[0]]
+    coords = ", ".join(f"{lng} {lat}" for lng, lat in ring)
+    return f"SRID=4326;POLYGON(({coords}))"
+
+
+# Backwards-compatible names (the check is a polygon now, not a box).
+is_within_fct_bbox = is_within_fct
+ensure_within_fct_bbox = ensure_within_fct

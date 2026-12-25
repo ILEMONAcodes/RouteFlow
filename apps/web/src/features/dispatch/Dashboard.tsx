@@ -44,12 +44,14 @@ import {
   listAdminCouriers,
   listAdminDeliveries,
   listAdminIncidents,
+  listAdminPayments,
   listAdminPayouts,
   listAdminPriceRules,
   recordManualRemittance,
   reinstateAdminCourier,
   rejectAdminCourier,
   reviewAdminDocument,
+  retryAdminRefund,
   reviewAdminPayout,
   suspendAdminCourier,
   updateAdminPriceRule,
@@ -58,6 +60,7 @@ import {
   type AdminDeliveryDetail,
   type AdminDeliveryListItem,
   type AdminOverview,
+  type AdminPayment,
   type IncidentAlert,
   type PriceRule,
 } from "@/lib/api/admin";
@@ -608,6 +611,7 @@ function AdminDashboard({
   } | null>(null);
 
   const [payouts, setPayouts] = useState<Payout[]>([]);
+  const [refunds, setRefunds] = useState<AdminPayment[]>([]);
   const [payoutConfirm, setPayoutConfirm] = useState<{
     payout: Payout;
     approve: boolean;
@@ -657,7 +661,12 @@ function AdminDashboard({
   }, [riderFilter, riderSearch]);
 
   const loadMoney = useCallback(async () => {
-    setPayouts(await listAdminPayouts("pending"));
+    const [pendingPayouts, pendingRefunds] = await Promise.all([
+      listAdminPayouts("pending"),
+      listAdminPayments("refund_pending"),
+    ]);
+    setPayouts(pendingPayouts);
+    setRefunds(pendingRefunds);
   }, []);
 
   const loadPrices = useCallback(async (resetForms = false) => {
@@ -1991,6 +2000,68 @@ function AdminDashboard({
                             </button>
                           </div>
                         )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-card" aria-label="Refunds waiting">
+                <h2 className="flex items-center gap-2 font-bold">
+                  <Receipt size={20} weight="bold" className="text-teal" aria-hidden />
+                  Refunds waiting ({refunds.length})
+                </h2>
+                <p className="mt-1 text-sm leading-relaxed text-muted-light">
+                  Card/transfer payments for cancelled deliveries where the
+                  refund has not finished. Retry asks Paystack again; it is
+                  safe to tap more than once.
+                </p>
+                {refunds.length === 0 ? (
+                  <p className="mt-4 rounded-2xl bg-teal-tint px-4 py-3 text-sm font-semibold text-teal-deep">
+                    No refunds are waiting.
+                  </p>
+                ) : (
+                  <ul className="mt-4 space-y-3">
+                    {refunds.map((payment) => (
+                      <li key={payment.id} className="rounded-3xl border border-teal-input p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold">
+                              {payment.customer_name || "Customer"}
+                              {payment.customer_phone
+                                ? ` · ${formatNigerianPhone(payment.customer_phone)}`
+                                : ""}
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-light">
+                              {formatDateTime(payment.created_at)} · ref{" "}
+                              <span className="tnum">{payment.reference}</span>
+                            </p>
+                            {payment.failure_reason ? (
+                              <p className="mt-1 text-sm text-muted-light">
+                                {payment.failure_reason}
+                              </p>
+                            ) : null}
+                          </div>
+                          <p className="tnum text-lg font-bold">
+                            {formatKobo(payment.amount_kobo)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(async () => {
+                              const retried = await retryAdminRefund(payment.id);
+                              await loadMoney();
+                              return retried.status === "refunded"
+                                ? `Refund of ${formatKobo(retried.amount_kobo)} is done.`
+                                : `Paystack accepted the refund of ${formatKobo(retried.amount_kobo)}; it will finish shortly.`;
+                            })
+                          }
+                          className="mt-3 min-h-[48px] rounded-full bg-teal px-5 text-sm font-bold text-white transition active:scale-95 disabled:opacity-40"
+                        >
+                          {busy ? "Retrying…" : "Retry refund"}
+                        </button>
                       </li>
                     ))}
                   </ul>

@@ -23,6 +23,7 @@ from app.modules.deliveries.service import DeliveryError
 from app.modules.payments.paystack import PaymentError
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.schemas import (
+    AdminPaymentResponse,
     ManualRemittanceRequest,
     ManualRemittanceResponse,
     PayoutResponse,
@@ -197,6 +198,35 @@ async def cancel_delivery(
     try:
         return await service.cancel_delivery(admin.sub, delivery_id, data.reason)
     except (AdminError, DeliveryError, ValueError) as error:
+        _raise(error)
+
+
+@router.get("/payments", response_model=list[AdminPaymentResponse])
+async def list_payments(
+    status_filter: str | None = Query(None, alias="status"),
+    limit: int = Query(100, ge=1, le=200),
+    _=Depends(require_admin),
+    service: PaymentService = Depends(get_payment_service),
+):
+    """Payments for ops, e.g. ?status=refund_pending for the refund queue."""
+    try:
+        return await service.list_admin_payments(status_filter, limit)
+    except PaymentError as error:
+        _raise(error)
+
+
+@router.post(
+    "/payments/{payment_id}/retry-refund", response_model=AdminPaymentResponse
+)
+async def retry_refund(
+    payment_id: UUID,
+    admin=Depends(require_admin),
+    service: PaymentService = Depends(get_payment_service),
+):
+    """Ask Paystack again for a pending refund. Safe to repeat."""
+    try:
+        return await service.retry_refund(payment_id, admin.sub)
+    except PaymentError as error:
         _raise(error)
 
 

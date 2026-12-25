@@ -13,9 +13,10 @@ Two implementations behind one interface:
 Keys are random UUID paths chosen by the server
 (deliveries/{delivery_id}/{kind}/{uuid}.{ext} for photos and
 couriers/{profile_id}/documents/{document_type}/{uuid}.{ext} for rider
-documents); user filenames are never used. Photo/document metadata
-(EXIF, including location) is NOT stripped yet — that needs an image
-library decision (see README launch TODOs), so do not claim otherwise.
+documents); user filenames are never used. Uploaded images are decoded
+and re-encoded by app.core.images before storage, stripping EXIF/GPS and
+other metadata; PDFs pass through unchanged (PDF metadata stripping is
+still a launch TODO).
 """
 
 import contextlib

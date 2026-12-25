@@ -4,8 +4,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.core.config import get_settings
+from app.core.config import get_settings, parse_cors_origins
 from app.core.db import close_db, init_db
+from app.core.rate_limit import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.redis import close_redis, init_redis
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
@@ -39,12 +40,22 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Middleware order: CORS outermost (preflight never rate-limited), then
+# security headers, then rate limiting closest to the routes.
+app.add_middleware(RateLimitMiddleware, settings=settings)
+app.add_middleware(SecurityHeadersMiddleware, settings=settings)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=parse_cors_origins(settings),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Idempotency-Key",
+        "X-Paystack-Signature",
+    ],
+    expose_headers=["Retry-After"],
 )
 
 
@@ -52,7 +63,11 @@ app.add_middleware(
 async def global_exception_handler(request, exc):
     return JSONResponse(
         status_code=500,
-        content={"code": "INTERNAL_ERROR", "message": "An unexpected error occurred", "details": {}},
+        content={
+            "code": "INTERNAL_ERROR",
+            "message": "An unexpected error occurred",
+            "details": {},
+        },
     )
 
 

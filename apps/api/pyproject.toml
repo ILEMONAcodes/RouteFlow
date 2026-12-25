@@ -29,6 +29,7 @@ dependencies = [
     "shapely==2.0.4",
     "paystack==1.5.0",
     "boto3==1.35.10",
+    "Pillow==11.3.0",
     "pytest==8.3.3",
     "pytest-asyncio==0.23.7",
     "pytest-cov==5.0.0",

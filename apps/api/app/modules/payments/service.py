@@ -59,6 +59,7 @@ from app.modules.payments.paystack import (
     verify_webhook_signature,
 )
 from app.modules.payments.schemas import (
+    AdminPaymentResponse,
     ManualRemittanceRequest,
     ManualRemittanceResponse,
     PaymentInitializeRequest,
@@ -672,6 +673,123 @@ class PaymentService:
                         payment.refunded_at = datetime.now(UTC)
                     payment.failure_reason = None
         await self.db.flush()
+
+    # -- admin payments / refund retry --------------------------------------
+
+    @staticmethod
+    def _admin_payment_response(
+        payment: Payment, user: User | None = None
+    ) -> AdminPaymentResponse:
+        return AdminPaymentResponse(
+            id=str(payment.id),
+            delivery_id=str(payment.delivery_id) if payment.delivery_id else None,
+            user_id=str(payment.user_id) if payment.user_id else None,
+            customer_name=user.full_name if user else None,
+            customer_phone=user.phone if user else None,
+            purpose=payment.purpose.value,
+            provider=payment.provider.value,
+            method=payment.method,
+            status=payment.status.value,
+            amount_kobo=payment.amount_kobo,
+            reference=payment.reference,
+            refund_reference=payment.refund_reference,
+            failure_reason=payment.failure_reason,
+            created_at=payment.created_at,
+            paid_at=payment.paid_at,
+            refunded_at=payment.refunded_at,
+        )
+
+    async def list_admin_payments(
+        self, status_filter: str | None = None, limit: int = 100
+    ) -> list[AdminPaymentResponse]:
+        query = select(Payment).order_by(Payment.created_at.desc())
+        if status_filter:
+            try:
+                query = query.where(Payment.status == PaymentStatus(status_filter))
+            except ValueError as exc:
+                raise PaymentError(
+                    "Choose a payment status from the list."
+                ) from exc
+        result = await self.db.execute(query.limit(max(1, min(limit, 200))))
+        payments = list(result.scalars().all())
+        users_result = await self.db.execute(select(User))
+        users = {user.id: user for user in users_result.scalars().all()}
+        return [
+            self._admin_payment_response(payment, users.get(payment.user_id))
+            for payment in payments
+        ]
+
+    async def retry_refund(
+        self, payment_id: UUID, admin_id: UUID
+    ) -> AdminPaymentResponse:
+        """Re-ask Paystack to refund a refund_pending payment.
+
+        Idempotent: an already-refunded payment returns as-is, and a
+        refund Paystack already accepted (reference recorded, no failure
+        note) is not requested again. A failed attempt stays
+        refund_pending with the provider note for ops.
+        """
+        payment = await self.db.get(Payment, payment_id)
+        if payment is None:
+            raise PaymentNotFoundError("We could not find that payment.")
+        user = await self.db.get(User, payment.user_id) if payment.user_id else None
+        if payment.status == PaymentStatus.REFUNDED:
+            return self._admin_payment_response(payment, user)
+        if payment.status != PaymentStatus.REFUND_PENDING:
+            raise PaymentConflictError(
+                f"This payment is {payment.status.value}, so there is no "
+                "pending refund to retry."
+            )
+        if payment.provider != PaymentProvider.PAYSTACK:
+            raise PaymentConflictError(
+                "Only Paystack card/transfer payments can be refunded online."
+            )
+        if payment.refund_reference and not payment.failure_reason:
+            # Paystack already accepted this refund; the webhook settles
+            # the final state. Asking again could double-refund.
+            return self._admin_payment_response(payment, user)
+        try:
+            data = await self.paystack.refund(payment.reference, payment.amount_kobo)
+        except PaymentError as exc:
+            payment.failure_reason = (
+                "Refund is being processed. " f"Ops note: {exc}"
+            )
+            add_audit(
+                self.db,
+                actor_id=admin_id,
+                action="payment.refund_retry_failed",
+                resource_type="payment",
+                resource_id=payment.id,
+                changes={
+                    "reference": payment.reference,
+                    "amount_kobo": payment.amount_kobo,
+                    "error": str(exc),
+                },
+            )
+            await self.db.flush()
+            raise
+        refund_ref = data.get("refund_reference") or data.get("id")
+        if refund_ref is not None:
+            payment.refund_reference = str(refund_ref)
+        if str(data.get("status") or "").lower() == "processed":
+            payment.status = PaymentStatus.REFUNDED
+            payment.refunded_at = datetime.now(UTC)
+        payment.failure_reason = None
+        add_audit(
+            self.db,
+            actor_id=admin_id,
+            action="payment.refund_retry",
+            resource_type="payment",
+            resource_id=payment.id,
+            changes={
+                "reference": payment.reference,
+                "refund_reference": payment.refund_reference,
+                "amount_kobo": payment.amount_kobo,
+                "status": payment.status.value,
+            },
+        )
+        await self.db.flush()
+        return self._admin_payment_response(payment, user)
 
     # -- wallet / debt -------------------------------------------------------
 

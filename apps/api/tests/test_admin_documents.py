@@ -11,6 +11,9 @@ from decimal import Decimal
 
 import pytest
 from fastapi import HTTPException, Response
+from image_fixtures import JPEG_BYTES as JPEG  # noqa: E402
+from image_fixtures import PNG_BYTES as PNG  # noqa: E402
+from image_fixtures import WEBP_BYTES as WEBP  # noqa: E402
 from pydantic import ValidationError
 from test_auth import make_service as make_auth_service
 from test_deliveries import (
@@ -62,9 +65,6 @@ from app.modules.payments.service import PaymentService
 from app.modules.pricing.schemas import PriceRuleUpdate
 from app.modules.pricing.service import PricingService
 
-JPEG = b"\xff\xd8\xff\xe0" + b"routeflow-document" + b"\xff\xd9"
-PNG = b"\x89PNG\r\n\x1a\n" + b"routeflow-document"
-WEBP = b"RIFF" + b"\x10\x00\x00\x00" + b"WEBP" + b"routeflow"
 PDF = b"%PDF-1.7\nrouteflow document\n%%EOF"
 FUTURE = date(2030, 1, 1)
 PAST = date(2020, 1, 1)
@@ -379,9 +379,9 @@ def test_document_file_owner_admin_only_and_traversal_rejected():
     result = upload(couriers, courier)
     key = result.file_url.removeprefix("/v1/files/")
     data, content_type = run(couriers.get_document_file(key, courier.id, "courier"))
-    assert data == JPEG and content_type == "image/jpeg"
+    assert data[:3] == b"\xff\xd8\xff" and content_type == "image/jpeg"
     data, _ = run(couriers.get_document_file(key, admin.id, "admin"))
-    assert data == JPEG
+    assert data[:3] == b"\xff\xd8\xff"
     for user, role in [(other, "courier"), (customer, "customer")]:
         with pytest.raises(DocumentError) as exc:
             run(couriers.get_document_file(key, user.id, role))

@@ -55,8 +55,10 @@ van base, per-km, service fee, minimum; placeholder defaults are badged
 as such). Saving creates the database rule and new quotes use it
 immediately. Quote
 distance is estimated road distance (straight line scaled by a road factor)
-until a routing provider is wired in, and the FCT check uses an approximate
-bounding box until the PostGIS service-area polygon is seeded. The map is a
+until a routing provider is wired in, and the FCT check uses a bundled
+approximate FCT polygon (point-in-polygon on the server) until ops seeds
+the authoritative boundary into PostGIS — see "Before public launch".
+The map is a
 stylized SVG until a maps provider is wired in.
 
 Sign-in uses a 6-digit SMS code (5-minute expiry, 5 tries, resend cooldown
@@ -139,8 +141,14 @@ URLs), served by short-lived signed links from S3 in production or an
 authenticated endpoint for local development storage, and only to the
 customer who booked, the assigned rider, or an admin; rider documents
 only to the owner rider or an admin. Client-supplied photo/document
-paths are never trusted. EXIF/location metadata is not stripped yet —
-that is a launch TODO (see below).
+paths are never trusted. Every uploaded image (parcel/pickup/proof photos
+and rider documents, including the profile photo) is decoded and
+re-encoded on the server before storage: EXIF orientation is applied to
+the pixels, all metadata (EXIF/GPS/ICC/PNG text) is stripped, the longest
+side is capped at 2048px, transparency is kept as PNG and everything else
+becomes JPEG. Animated images keep only the first frame. PDFs pass
+through unchanged — PDF metadata stripping is still a TODO, so do not
+claim it.
 
 ## Stack
 
@@ -158,7 +166,8 @@ RouteFlow/
   apps/
     api/                  FastAPI backend
       app/
-        core/             config, security, db, redis, events, storage
+        core/             config, security, db, redis, events, storage,
+                          images (EXIF strip), rate_limit
         models/           user, courier, delivery, pricing, payment, rating, safety
         modules/          auth, customers, couriers, deliveries, pricing,
                           live (WebSocket + location), files (local photos),
@@ -501,7 +510,7 @@ Plain, customer-friendly copy throughout: "Where is it going?",
 
 1. ✅ Dispatch PWA, rider mode, desktop dashboard
 2. ✅ Repo cleanup and backend rename to dispatch
-3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, seeded FCT polygon
+3. 🚧 Wire the UI to the backend: quote API wired with offline fallback; still to do — real quote rates set by the owner, authoritative FCT polygon seeded by ops
 4. ✅ Phone OTP auth, shop/rider onboarding, admin approval state
 5. ✅ Real delivery creation, rider accept, pickup/receiver codes
 6. ✅ WebSocket live tracking + photo proof (polling/REST fallback)
@@ -509,9 +518,12 @@ Plain, customer-friendly copy throughout: "Where is it going?",
    (manual ops payout; live test needs owner Paystack test keys)
 8. ✅ Admin dashboard (real data) + rider document upload/approval,
    price-rule editing, audit-logged admin actions
-9. Ratings, share tracking, notifications (including rider approval and
-   receiver-code messages)
-10. Service worker/offline support; rider app wrapper for background location
+9. ✅ Launch hardening: EXIF stripping, IP/user rate limits, explicit CORS
+   + production boot refusals, approximate FCT polygon + seed script,
+   admin refund retry
+10. Ratings, share tracking, notifications (including rider approval and
+    receiver-code messages)
+11. Service worker/offline support; rider app wrapper for background location
 
 A browser cannot reliably send location while the screen is off, so before
 real riders rely on it, the rider app needs a Capacitor/native wrapper with
@@ -519,23 +531,68 @@ background location.
 
 ## Before public launch
 
-- Confirm current FCT requirements for dispatch/courier operators and rider
-  documents (licence, vehicle papers, insurance) with the relevant
-  authorities; store each document with an expiry date. A rider goes online
-  only when approved and no document is expired.
+### Configuration that must be set (API `.env` / deployment secrets)
+
+| Variable | Production requirement |
+|---|---|
+| `ENVIRONMENT` | `production` |
+| `SECRET_KEY` | Unique random value, at least 32 characters. Missing, short, or placeholder/example values refuse to boot. |
+| `CORS_ORIGINS` | Comma-separated explicit web origins, e.g. `https://app.example.com`. Unset or `*` refuses to boot (credentialed requests are allowed, so wildcards are never accepted). Development defaults to `http://localhost:3000` + `http://127.0.0.1:3000`. |
+| `DATABASE_URL` | Real credentials. Detectable default/example passwords (including the `.env.example` ones) refuse to boot. |
+| `PUBLIC_WEB_URL` | Public https origin of the web app; Paystack returns browsers to `PUBLIC_WEB_URL/payment/callback`. Must match an origin in `CORS_ORIGINS`. |
+| `NEXT_PUBLIC_API_URL` (web app) | Public https origin of the API. Pairing: web origin = `PUBLIC_WEB_URL` = a `CORS_ORIGINS` entry; API origin = `NEXT_PUBLIC_API_URL`. |
+| `REDIS_URL` | Required in production for rate limits across instances, live events, refresh-token revocation, and code attempt limits. Without Redis, rate limiting degrades to per-instance counters. |
+| `TERMII_API_KEY` / `TERMII_SENDER_ID` | Real SMS. Missing key only warns at boot; OTP requests then fail plainly (codes are never printed in production). |
+| `PAYSTACK_SECRET_KEY` | Card/transfer checkout, remittance, refunds, webhook verification. Missing key only warns at boot; checkout fails plainly and COD still works. |
+| `S3_ACCESS_KEY` + `S3_SECRET_KEY` (+ `S3_BUCKET`/`S3_REGION`, `S3_ENDPOINT` if S3-compatible) | **Private** bucket for photos/documents. Missing keys only warn at boot; uploads are then refused in production rather than written to local disk. |
+| `TRUST_PROXY` | Leave `false` unless the API sits behind a trusted reverse proxy that overwrites `X-Forwarded-For`. When `true`, the first forwarded entry is the client IP for rate limits — enabling it with no proxy lets clients spoof that header and dodge IP limits. TLS/HSTS termination is the proxy's job (the API sends HSTS only in production with an https `PUBLIC_WEB_URL`). |
+
+Secrets live only in `.env` or the deployment secret store — never in
+chat, commits, or logs. The API never logs secret values; boot refusals
+name the setting, not its value.
+
+### Rate limits (defaults, overridable by env)
+
+Fixed-window counters in Redis, keyed by client IP (plus user where
+noted), returning `429` with `Retry-After` and "Too many requests. Wait a
+bit and try again.": OTP request 10/hour/IP (`RATE_LIMIT_OTP_REQUEST_PER_HOUR`,
+on top of the per-phone caps), OTP verify 30/hour/IP, quotes 60/minute/IP,
+payment + remittance initialize 20/hour/user+IP, photo/document upload
+30/hour/user+IP, admin mutations 120/minute/user+IP. The Paystack webhook
+is signature-verified and only flood-capped at 600/minute/IP.
+
+### Service area
+
+The bundled FCT polygon (`apps/api/app/modules/pricing/calc.py`) is an
+**approximate operational boundary, not a survey boundary**. Before
+launch, ops must replace it with the authoritative FCT polygon: update
+`FCT_POLYGON` (or the database row) and seed PostGIS with
+`cd apps/api && python -m scripts.seed_service_area`
+(`--confirm-production` required in production; idempotent — one active
+`FCT` row). Until a row is seeded, the same bundled polygon is checked in
+code. Outside either way: "We only operate within Abuja (FCT)."
+
+### Uploads, refunds, and remaining checks
+
+- Uploaded images are re-encoded server-side (EXIF/GPS/ICC/text stripped,
+  orientation applied, 2048px cap, 40MP decompression-bomb guard);
+  PDFs are stored unchanged, so PDF metadata stripping remains a TODO.
+- A cancelled paid delivery whose Paystack refund did not finish appears
+  in the dashboard **Money → Refunds waiting** with a Retry button
+  (`POST /v1/admin/payments/{id}/retry-refund`, audit-logged, safe to
+  repeat). There is still no refund outbox; the retry queue is the
+  recovery path.
+- Confirm current FCT requirements for dispatch/courier operators and
+  rider documents (licence, vehicle papers, insurance) with the relevant
+  authorities; store each document with an expiry date. A rider goes
+  online only when approved and no document is expired.
 - Nigeria Data Protection Act 2023: consent, privacy notice, limited
   retention, account deletion.
-- Photo/document storage: production needs a **private** S3 bucket
-  (`S3_ACCESS_KEY` + `S3_SECRET_KEY`, plus `S3_BUCKET`/`S3_REGION` and
-  `S3_ENDPOINT` for S3-compatible providers); uploads fail loudly without
-  it rather than writing to local disk. Local development stores photos
-  and rider documents under `UPLOAD_DIR` (default `uploads/` in
-  `apps/api`, gitignored) and serves them only through the authenticated
-  file endpoint.
-- Strip EXIF/location metadata from uploaded photos/documents before launch
-  (needs an image library such as Pillow; not done yet, so do not claim
-  it). Redis is required in production for multi-instance live events,
-  refresh-token revocation, and code attempt limits.
+- Set real price rates (dashboard Price rules), commission
+  (`COMMISSION_BPS`), and the COD debt limit — current values are
+  placeholders. Run the live checks that stub tests cannot: two-browser
+  delivery, real Postgres/PostGIS + Redis, device GPS/camera, Paystack
+  test transaction + webhook, admin document approval.
 
 ## License
 

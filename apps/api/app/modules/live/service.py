@@ -27,7 +27,7 @@ from app.models import (
     UserRole,
 )
 from app.modules.live.schemas import CourierLocation, LocationUpdate, LocationUpdateResponse
-from app.modules.pricing.calc import is_within_fct_bbox
+from app.modules.pricing.calc import is_within_fct
 
 # At most one accepted location per courier per this many seconds;
 # extras are dropped silently on the socket.
@@ -103,7 +103,7 @@ class CourierLocationService:
             )
         if not profile.is_online:
             raise LiveConflictError("Go online before sharing your location.")
-        if not is_within_fct_bbox(data.lat, data.lng):
+        if not is_within_fct(data.lat, data.lng):
             raise LiveError(
                 "That location looks outside Abuja (FCT). "
                 "Check your GPS and try again."

@@ -11,7 +11,7 @@ from app.modules.pricing.calc import (
     PriceRuleValues,
     calculate_breakdown,
     default_rule,
-    ensure_within_fct_bbox,
+    ensure_within_fct,
     estimate_duration_min,
     road_distance_km,
 )
@@ -246,10 +246,11 @@ class PricingService:
         )
         area = result.scalars().first()
         if not area:
-            # No seeded PostGIS polygon yet: fall back to the approximate FCT
-            # bounding box so outside-FCT quotes are still rejected. Seeding
-            # the polygon replaces this check with the real boundary.
-            ensure_within_fct_bbox(lat, lng)
+            # No seeded PostGIS polygon yet: fall back to the bundled
+            # approximate FCT polygon so outside-FCT quotes are still
+            # rejected. Seeding service_area (scripts/seed_service_area.py)
+            # replaces this with the PostGIS check.
+            ensure_within_fct(lat, lng)
             return
         from geoalchemy2.functions import ST_Contains, ST_MakePoint, ST_SetSRID
 

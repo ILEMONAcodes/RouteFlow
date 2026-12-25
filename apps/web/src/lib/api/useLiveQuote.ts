@@ -21,6 +21,7 @@ export type QuoteStatus =
   | "updating"
   | "live"
   | "offline"
+  | "rate-limited"
   | "unknown-area"
   | "outside-fct";
 
@@ -133,6 +134,16 @@ export function useLiveQuote({
           if (error instanceof QuoteApiError && error.kind === "outside-fct") {
             setStatus("outside-fct");
             setNote(OUTSIDE_FCT_MESSAGE);
+            return;
+          }
+          if (error instanceof QuoteApiError && error.kind === "rate-limited") {
+            // Show the server's plain wait message instead of pretending
+            // pricing is offline; the example price stays labelled.
+            setQuote(localQuote(pickup, dropoff, vehicle));
+            setVehiclePrices(localVehiclePrices(pickup, dropoff));
+            setSource("example");
+            setStatus("rate-limited");
+            setNote(`Example price — ${error.message}`);
             return;
           }
           setQuote(localQuote(pickup, dropoff, vehicle));
