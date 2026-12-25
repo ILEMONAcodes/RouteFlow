@@ -9,9 +9,6 @@
   customers who need a parcel moved across the city reliably.
 </p>
 
-<p align="center">
-  <img src="apps/web/public/images/abuja-hero.webp" alt="A RouteFlow rider handing a parcel to a customer in Abuja, with Aso Rock behind them" width="720" />
-</p>
 
 RouteFlow carries parcels, not passengers. It is **not** ride-hailing.
 Instant and scheduled delivery by motorbike, car, or van, with an upfront
