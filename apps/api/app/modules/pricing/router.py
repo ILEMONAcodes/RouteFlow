@@ -51,7 +51,7 @@ async def create_price_rule(
     if token_data.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     try:
-        return await service.create_price_rule(data)
+        return await service.create_price_rule(data, admin_id=token_data.sub)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
@@ -68,7 +68,7 @@ async def update_price_rule(
     if token_data.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     try:
-        return await service.update_price_rule(vehicle_type, data)
+        return await service.update_price_rule(vehicle_type, data, admin_id=token_data.sub)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)

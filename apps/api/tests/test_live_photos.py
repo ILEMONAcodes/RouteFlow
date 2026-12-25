@@ -698,7 +698,7 @@ def test_s3_storage_put_presign_delete_with_fake_client(tmp_path):
 
 def test_storage_config_rules(tmp_path):
     # Production without S3 fails loudly, never local disk.
-    with pytest.raises(StorageError, match="Photo storage is not set up"):
+    with pytest.raises(StorageError, match="File storage is not set up"):
         get_storage(_settings(environment="production"))
     # Half-configured S3 is an error in any environment.
     with pytest.raises(StorageError, match="not set up correctly"):

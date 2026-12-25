@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
@@ -97,6 +97,10 @@ class PayoutResponse(BaseModel):
 
     id: str
     courier_id: str
+    # Filled for the admin payout list so ops can match rider to bank
+    # account without a second lookup.
+    courier_name: str | None = None
+    courier_phone: str | None = None
     amount_kobo: int
     bank_name: str
     account_number: str
@@ -118,11 +122,19 @@ class PayoutReviewRequest(BaseModel):
 
 
 class ManualRemittanceRequest(BaseModel):
-    courier_id: UUID
+    # Identify the rider by user ID or by phone number (dashboard form).
+    courier_id: UUID | None = None
+    courier_phone: str | None = Field(None, max_length=20)
     amount_kobo: int = Field(..., gt=0)
     # Operator receipt reference; replaying it is idempotent.
     reference: str = Field(..., min_length=3, max_length=80)
     note: str | None = Field(None, max_length=500)
+
+    @model_validator(mode="after")
+    def _exactly_one_rider(self):
+        if bool(self.courier_id) == bool(self.courier_phone):
+            raise ValueError("Enter the rider phone number or rider ID.")
+        return self
 
 
 class ManualRemittanceResponse(BaseModel):

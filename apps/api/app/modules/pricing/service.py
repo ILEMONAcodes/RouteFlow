@@ -1,6 +1,9 @@
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import add_audit
 from app.models import PriceRule, ServiceArea, VehicleType
 from app.modules.pricing.calc import (
     OUTSIDE_FCT_MESSAGE,
@@ -74,35 +77,168 @@ class PricingService:
             rounding_adjustment_kobo=selected.rounding_adjustment_kobo,
         )
 
-    async def create_price_rule(self, data: PriceRuleCreate) -> PriceRuleResponse:
-        rule = PriceRule(
-            vehicle_type=VehicleType(data.vehicle_type),
-            base_kobo=data.base_kobo,
-            per_km_kobo=data.per_km_kobo,
-            per_min_kobo=data.per_min_kobo,
-            service_fee_kobo=data.service_fee_kobo,
-            minimum_kobo=data.minimum_kobo,
-            rounding_increment_kobo=data.rounding_increment_kobo,
+    @staticmethod
+    def _rule_response(
+        vehicle_type: str, rule: PriceRule | None
+    ) -> PriceRuleResponse:
+        if rule is not None:
+            return PriceRuleResponse(
+                id=str(rule.id),
+                vehicle_type=rule.vehicle_type.value,
+                base_kobo=rule.base_kobo,
+                per_km_kobo=rule.per_km_kobo,
+                per_min_kobo=rule.per_min_kobo,
+                service_fee_kobo=rule.service_fee_kobo,
+                minimum_kobo=rule.minimum_kobo,
+                rounding_increment_kobo=rule.rounding_increment_kobo,
+                is_active=rule.is_active,
+                is_default=False,
+            )
+        values = default_rule(vehicle_type)
+        return PriceRuleResponse(
+            id=None,
+            vehicle_type=vehicle_type,
+            base_kobo=values.base_kobo,
+            per_km_kobo=values.per_km_kobo,
+            per_min_kobo=values.per_min_kobo,
+            service_fee_kobo=values.service_fee_kobo,
+            minimum_kobo=values.minimum_kobo,
+            rounding_increment_kobo=values.rounding_increment_kobo,
+            is_active=True,
+            is_default=True,
         )
+
+    @staticmethod
+    def _validate_rule_values(values: dict) -> None:
+        if values["base_kobo"] <= 0 and values["per_km_kobo"] <= 0:
+            raise ValueError(
+                "Set a base price or a per-kilometre price above zero."
+            )
+        if values["rounding_increment_kobo"] % 100 != 0:
+            raise ValueError("Rounding must be a whole naira amount.")
+
+    async def create_price_rule(
+        self, data: PriceRuleCreate, admin_id: UUID | None = None
+    ) -> PriceRuleResponse:
+        vehicle_type = VehicleType(data.vehicle_type)
+        if await self._get_rule_by_vehicle_type(vehicle_type):
+            raise ValueError(
+                "A price rule already exists for this vehicle. Edit it instead."
+            )
+        values = data.model_dump(exclude={"vehicle_type"})
+        self._validate_rule_values(values)
+        rule = PriceRule(vehicle_type=vehicle_type, **values)
         self.db.add(rule)
         await self.db.flush()
-        return PriceRuleResponse.model_validate(rule)
+        if admin_id is not None:
+            add_audit(
+                self.db,
+                actor_id=admin_id,
+                action="price_rule.create",
+                resource_type="price_rule",
+                resource_id=rule.id,
+                changes={"vehicle_type": data.vehicle_type, "new": values},
+            )
+            await self.db.flush()
+        return self._rule_response(data.vehicle_type, rule)
 
     async def update_price_rule(
-        self, vehicle_type: str, data: PriceRuleUpdate
+        self,
+        vehicle_type: str,
+        data: PriceRuleUpdate,
+        admin_id: UUID | None = None,
     ) -> PriceRuleResponse:
-        rule = await self._get_rule_by_vehicle_type(VehicleType(vehicle_type))
-        if not rule:
-            raise ValueError("Price rule not found")
+        """Create-or-update the rule for a vehicle type.
 
-        for field, value in data.model_dump(exclude_unset=True).items():
+        Editing a placeholder default creates the database rule from the
+        default values plus the admin's changes, so fields the dashboard
+        does not show (per-minute, rounding) keep their current values.
+        """
+        try:
+            parsed = VehicleType(vehicle_type)
+        except ValueError as exc:
+            raise ValueError("Choose bike, car, or van.") from exc
+        updates = {
+            key: value
+            for key, value in data.model_dump(exclude_unset=True).items()
+            if value is not None
+        }
+        rule = await self._get_rule_by_vehicle_type(parsed)
+        created = rule is None
+        if rule is None:
+            defaults = default_rule(vehicle_type)
+            old = {
+                "base_kobo": defaults.base_kobo,
+                "per_km_kobo": defaults.per_km_kobo,
+                "per_min_kobo": defaults.per_min_kobo,
+                "service_fee_kobo": defaults.service_fee_kobo,
+                "minimum_kobo": defaults.minimum_kobo,
+                "rounding_increment_kobo": defaults.rounding_increment_kobo,
+                "is_active": True,
+                "is_default": True,
+            }
+            rule = PriceRule(
+                vehicle_type=parsed,
+                base_kobo=defaults.base_kobo,
+                per_km_kobo=defaults.per_km_kobo,
+                per_min_kobo=defaults.per_min_kobo,
+                service_fee_kobo=defaults.service_fee_kobo,
+                minimum_kobo=defaults.minimum_kobo,
+                rounding_increment_kobo=defaults.rounding_increment_kobo,
+                is_active=True,
+            )
+            self.db.add(rule)
+        else:
+            old = {
+                "base_kobo": rule.base_kobo,
+                "per_km_kobo": rule.per_km_kobo,
+                "per_min_kobo": rule.per_min_kobo,
+                "service_fee_kobo": rule.service_fee_kobo,
+                "minimum_kobo": rule.minimum_kobo,
+                "rounding_increment_kobo": rule.rounding_increment_kobo,
+                "is_active": rule.is_active,
+                "is_default": False,
+            }
+        for field, value in updates.items():
             setattr(rule, field, value)
+        if created and "is_active" not in updates:
+            rule.is_active = True
+        new = {
+            "base_kobo": rule.base_kobo,
+            "per_km_kobo": rule.per_km_kobo,
+            "per_min_kobo": rule.per_min_kobo,
+            "service_fee_kobo": rule.service_fee_kobo,
+            "minimum_kobo": rule.minimum_kobo,
+            "rounding_increment_kobo": rule.rounding_increment_kobo,
+            "is_active": rule.is_active,
+            "is_default": False,
+        }
+        self._validate_rule_values(new)
         await self.db.flush()
-        return PriceRuleResponse.model_validate(rule)
+        if admin_id is not None:
+            add_audit(
+                self.db,
+                actor_id=admin_id,
+                action="price_rule.create" if created else "price_rule.update",
+                resource_type="price_rule",
+                resource_id=rule.id,
+                changes={"vehicle_type": vehicle_type, "old": old, "new": new},
+            )
+            await self.db.flush()
+        return self._rule_response(vehicle_type, rule)
 
     async def get_price_rules(self) -> list[PriceRuleResponse]:
-        result = await self.db.execute(select(PriceRule).order_by(PriceRule.vehicle_type))
-        return [PriceRuleResponse.model_validate(r) for r in result.scalars().all()]
+        """Effective rule per vehicle: active DB rule, else placeholder."""
+        result = await self.db.execute(select(PriceRule))
+        active = {
+            rule.vehicle_type.value: rule
+            for rule in result.scalars().all()
+            if rule.is_active
+        }
+        return [
+            self._rule_response(vehicle, active.get(vehicle))
+            for vehicle in ("bike", "car", "van")
+        ]
 
     async def validate_service_area(self, lat: float, lng: float) -> None:
         result = await self.db.execute(

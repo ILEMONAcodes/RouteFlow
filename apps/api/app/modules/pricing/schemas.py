@@ -2,30 +2,34 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# Sane ceilings so a typing slip (extra zeros) cannot publish absurd
+# prices: base/minimum up to ₦50,000, per-km up to ₦5,000, service fee
+# up to ₦10,000. The owner sets real rates well inside these bounds.
 class PriceRuleCreate(BaseModel):
     vehicle_type: str = Field(..., pattern=r"^(bike|car|van)$")
-    base_kobo: int = Field(..., ge=0)
-    per_km_kobo: int = Field(..., ge=0)
-    per_min_kobo: int = Field(..., ge=0)
-    service_fee_kobo: int = Field(..., ge=0)
-    minimum_kobo: int = Field(..., ge=0)
-    rounding_increment_kobo: int = Field(5000, ge=1)
+    base_kobo: int = Field(..., ge=0, le=5_000_000)
+    per_km_kobo: int = Field(..., ge=0, le=500_000)
+    per_min_kobo: int = Field(..., ge=0, le=100_000)
+    service_fee_kobo: int = Field(..., ge=0, le=1_000_000)
+    minimum_kobo: int = Field(..., ge=0, le=5_000_000)
+    rounding_increment_kobo: int = Field(5000, ge=100, le=50_000)
 
 
 class PriceRuleUpdate(BaseModel):
-    base_kobo: int | None = Field(None, ge=0)
-    per_km_kobo: int | None = Field(None, ge=0)
-    per_min_kobo: int | None = Field(None, ge=0)
-    service_fee_kobo: int | None = Field(None, ge=0)
-    minimum_kobo: int | None = Field(None, ge=0)
-    rounding_increment_kobo: int | None = Field(None, ge=1)
+    base_kobo: int | None = Field(None, ge=0, le=5_000_000)
+    per_km_kobo: int | None = Field(None, ge=0, le=500_000)
+    per_min_kobo: int | None = Field(None, ge=0, le=100_000)
+    service_fee_kobo: int | None = Field(None, ge=0, le=1_000_000)
+    minimum_kobo: int | None = Field(None, ge=0, le=5_000_000)
+    rounding_increment_kobo: int | None = Field(None, ge=100, le=50_000)
     is_active: bool | None = None
 
 
 class PriceRuleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: str
+    # Null when this is the placeholder default (no database rule yet).
+    id: str | None
     vehicle_type: str
     base_kobo: int
     per_km_kobo: int
@@ -34,6 +38,8 @@ class PriceRuleResponse(BaseModel):
     minimum_kobo: int
     rounding_increment_kobo: int
     is_active: bool
+    # True = placeholder example rates, not owner-set real rates.
+    is_default: bool = False
 
 
 class QuoteRequest(BaseModel):

@@ -39,27 +39,22 @@ class CourierVehicleResponse(BaseModel):
     is_active: bool
 
 
-class CourierDocumentUpload(BaseModel):
-    document_type: str = Field(..., pattern=r"^(operating_permit|courier_id|riding_license|vehicle_insurance|vehicle_inspection|profile_photo|vehicle_photo|other)$")
-    file_path: str
-    expiry_date: date | None = None
-
-
 class CourierDocumentResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    """A rider document. file_url is a short-lived signed S3 URL or the
+    authenticated local /v1/files path; the storage key itself and any
+    client-supplied path are never exposed."""
 
     id: str
-
-    @field_validator("id", mode="before")
-    @classmethod
-    def _id_to_str(cls, value: object) -> object:
-        return str(value)
+    courier_id: str
     document_type: str
     status: str
-    file_path: str
+    file_url: str | None
     expiry_date: date | None
     rejection_reason: str | None
+    reviewed_by: str | None = None
     reviewed_at: datetime | None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 class CourierOnboardingRequest(BaseModel):
@@ -86,6 +81,7 @@ class CourierProfileResponse(BaseModel):
     is_online: bool
     current_lat: float | None
     current_lng: float | None
+    last_location_update: datetime | None = None
     vehicles: list[CourierVehicleResponse]
     documents: list[CourierDocumentResponse]
 

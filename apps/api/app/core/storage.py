@@ -1,4 +1,4 @@
-"""Private file storage for delivery photos.
+"""Private file storage for delivery photos and rider documents.
 
 Two implementations behind one interface:
 
@@ -11,10 +11,11 @@ Two implementations behind one interface:
   a container disk that disappears on redeploy.
 
 Keys are random UUID paths chosen by the server
-(deliveries/{delivery_id}/{kind}/{uuid}.{ext}); user filenames are never
-used. Photo metadata (EXIF, including location) is NOT stripped yet —
-that needs an image library decision (see README launch TODOs), so do
-not claim otherwise.
+(deliveries/{delivery_id}/{kind}/{uuid}.{ext} for photos and
+couriers/{profile_id}/documents/{document_type}/{uuid}.{ext} for rider
+documents); user filenames are never used. Photo/document metadata
+(EXIF, including location) is NOT stripped yet — that needs an image
+library decision (see README launch TODOs), so do not claim otherwise.
 """
 
 import contextlib
@@ -30,10 +31,19 @@ PHOTO_KEY_PATTERN = re.compile(
     r"/(parcel|pickup|proof)/[0-9a-f]{32}\.(jpg|png|webp)$"
 )
 
+# couriers/{uuid}/documents/{document_type}/{32 hex}.{jpg|png|webp|pdf}
+DOCUMENT_KEY_PATTERN = re.compile(
+    r"^couriers/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"/documents/(operating_permit|courier_id|riding_license|vehicle_insurance|"
+    r"vehicle_inspection|profile_photo|vehicle_photo|other)"
+    r"/[0-9a-f]{32}\.(jpg|png|webp|pdf)$"
+)
+
 CONTENT_TYPES = {
     "jpg": "image/jpeg",
     "png": "image/png",
     "webp": "image/webp",
+    "pdf": "application/pdf",
 }
 
 PRESIGNED_URL_EXPIRY_SECONDS = 15 * 60
@@ -66,6 +76,22 @@ def photo_kind_of(key: str | None) -> str | None:
     return match.group(1) if match else None
 
 
+def is_document_key(key: str | None) -> bool:
+    return bool(key and DOCUMENT_KEY_PATTERN.match(key))
+
+
+def document_type_of(key: str | None) -> str | None:
+    if not key:
+        return None
+    match = DOCUMENT_KEY_PATTERN.match(key)
+    return match.group(1) if match else None
+
+
+def is_storage_key(key: str | None) -> bool:
+    """Only server-shaped photo/document keys may reach disk or S3."""
+    return is_photo_key(key) or is_document_key(key)
+
+
 class LocalFileStorage:
     """Development storage. Files are served only through the
     authenticated GET /v1/files/{key} endpoint, never statically."""
@@ -76,7 +102,7 @@ class LocalFileStorage:
         self.root = Path(root)
 
     def _path_for(self, key: str) -> Path:
-        if not is_photo_key(key):
+        if not is_storage_key(key):
             raise StorageError("That file could not be found.")
         path = (self.root / key).resolve()
         root = self.root.resolve()
@@ -101,7 +127,7 @@ class LocalFileStorage:
         return path.read_bytes(), CONTENT_TYPES.get(suffix, "application/octet-stream")
 
     def url_for(self, key: str) -> str | None:
-        if not is_photo_key(key):
+        if not is_storage_key(key):
             return None
         return f"/v1/files/{key}"
 
@@ -125,25 +151,27 @@ class S3FileStorage:
             )
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
-        if not is_photo_key(key):
-            raise StorageError("That photo could not be saved. Try again.")
+        if not is_storage_key(key):
+            raise StorageError("That file could not be saved. Try again.")
         try:
             self.client.put_object(
                 Bucket=self.bucket, Key=key, Body=data, ContentType=content_type
             )
         except Exception as exc:
             raise StorageError(
-                "That photo could not be saved. Check your network and try again."
+                "That file could not be saved. Check your network and try again."
             ) from exc
 
     def delete(self, key: str) -> None:
         # Best effort: a leftover object is harmless, a failed delivery
-        # transition over cleanup is not.
+        # transition over cleanup is not. Malformed keys never reach S3.
+        if not is_storage_key(key):
+            return
         with contextlib.suppress(Exception):
             self.client.delete_object(Bucket=self.bucket, Key=key)
 
     def url_for(self, key: str) -> str | None:
-        if not is_photo_key(key):
+        if not is_storage_key(key):
             return None
         try:
             url: str = self.client.generate_presigned_url(
@@ -164,12 +192,12 @@ def get_storage(settings: Settings | None = None, client: Any = None) -> FileSto
         return S3FileStorage(settings, client=client)
     if has_access != has_secret:
         raise StorageError(
-            "Photo storage is not set up correctly. Set both S3_ACCESS_KEY "
+            "File storage is not set up correctly. Set both S3_ACCESS_KEY "
             "and S3_SECRET_KEY, or neither for local development storage."
         )
     if settings.environment == "production":
         raise StorageError(
-            "Photo storage is not set up. Set S3_ACCESS_KEY and "
-            "S3_SECRET_KEY before accepting photo uploads in production."
+            "File storage is not set up. Set S3_ACCESS_KEY and "
+            "S3_SECRET_KEY before accepting uploads in production."
         )
     return LocalFileStorage(settings.upload_dir)

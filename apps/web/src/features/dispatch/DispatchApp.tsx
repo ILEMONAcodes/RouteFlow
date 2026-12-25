@@ -40,6 +40,7 @@ import { AbujaMap } from "@/components/AbujaMap";
 import { formatKobo } from "@/lib/money";
 import { useLiveQuote } from "@/lib/api/useLiveQuote";
 import AuthFlow from "@/features/dispatch/AuthFlow";
+import RiderDocuments from "@/features/dispatch/RiderDocuments";
 import {
   fetchAuthenticatedBlob,
   formatNigerianPhone,
@@ -2610,6 +2611,23 @@ function RiderMode({
     proof?: string;
   }>({});
   const isApproved = isRider && courierProfile?.status === "approved";
+  const approvedDocuments = new Set(
+    (courierProfile?.documents ?? [])
+      .filter(
+        (doc) =>
+          doc.status === "approved" &&
+          (!doc.expiry_date || doc.expiry_date >= new Date().toISOString().slice(0, 10))
+      )
+      .map((doc) => doc.document_type)
+  );
+  const documentsReady = [
+    "operating_permit",
+    "courier_id",
+    "riding_license",
+    "vehicle_insurance",
+    "vehicle_inspection",
+    "profile_photo",
+  ].every((type) => approvedDocuments.has(type));
   const realMode = Boolean(isApproved && online);
 
   // Resume a real active job on load/sign-in.
@@ -3001,11 +3019,29 @@ function RiderMode({
             </p>
             <p className="mt-1 text-sm leading-relaxed text-muted-light">
               {courierProfile.status === "pending"
-                ? "An admin is checking your details and documents. You cannot go online until you are approved. Requests below are examples."
+                ? "Upload your documents in the Profile tab. An admin checks each one, then approves your rider account. You cannot go online until then. Requests below are examples."
                 : "Please contact RouteFlow support so we can tell you what to do next. Requests below are examples."}
             </p>
           </div>
         ) : null}
+
+        {isApproved && !documentsReady && (
+          <div className="mt-5 rounded-3xl bg-cream p-5" role="status">
+            <p className="font-bold text-cream-text">A document needs attention</p>
+            <p className="mt-1 text-sm leading-relaxed text-muted-light">
+              One of your required documents is missing, expired, rejected,
+              or waiting for review, so you cannot go online yet. Open the
+              Profile tab to see exactly what is needed.
+            </p>
+            <button
+              type="button"
+              className="btn-primary mt-4"
+              onClick={() => setTab("profile")}
+            >
+              Check my documents
+            </button>
+          </div>
+        )}
 
         {availabilityError && (
           <p role="alert" className="mt-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
@@ -3678,29 +3714,14 @@ function RiderMode({
             </div>
             {isRider && courierProfile && (
               <div className="mt-5">
-                <h2 className="text-base font-bold">My documents</h2>
-                {courierProfile.documents.length === 0 ? (
-                  <p className="mt-2 rounded-2xl bg-teal-input p-4 text-sm leading-relaxed text-muted-light">
-                    No documents sent yet. Document upload is not ready yet
-                    (delivery photos are separate), so we will ask for your
-                    licence, insurance, inspection, operating permit, courier
-                    ID, and profile photo before your first job.
-                  </p>
-                ) : (
-                  <ul className="mt-2 divide-y divide-teal-input">
-                    {courierProfile.documents.map((doc) => (
-                      <li key={doc.id} className="flex min-h-[52px] items-center justify-between gap-3 py-3">
-                        <span className="text-sm font-semibold capitalize">{doc.document_type.replace(/_/g, " ")}</span>
-                        <span className="rounded-full bg-teal-input px-2.5 py-1 text-xs font-bold text-muted-light">{doc.status}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <RiderDocuments
+                  profile={courierProfile}
+                  onProfileChange={onProfileChange}
+                />
               </div>
             )}
             <ul className="mt-5 space-y-2">
               {[
-                ["My documents", "Licence, insurance, and vehicle papers"],
                 ["Bank account", "Where Friday payments go"],
                 ["Help and support", "Call or WhatsApp the RouteFlow team"],
               ].map(([label, note]) => (

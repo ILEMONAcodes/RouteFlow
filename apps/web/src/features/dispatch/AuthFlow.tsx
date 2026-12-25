@@ -18,17 +18,9 @@ import {
   type CourierProfile,
 } from "@/lib/api/auth";
 import type { VehicleType } from "@/lib/mock/dispatch";
+import RiderDocuments from "@/features/dispatch/RiderDocuments";
 
 type Step = "role" | "phone" | "code" | "customer-profile" | "rider-form" | "documents";
-
-const REQUIRED_DOCUMENTS: { type: string; label: string }[] = [
-  { type: "riding_license", label: "Riding licence" },
-  { type: "vehicle_insurance", label: "Vehicle insurance" },
-  { type: "vehicle_inspection", label: "Vehicle inspection" },
-  { type: "operating_permit", label: "Operating permit" },
-  { type: "courier_id", label: "Courier ID" },
-  { type: "profile_photo", label: "Profile photo" },
-];
 
 function errorText(error: unknown): string {
   if (error instanceof AuthApiError) return error.message;
@@ -518,41 +510,24 @@ export default function AuthFlow({
         </div>
       )}
 
-      {step === "documents" && (
+      {step === "documents" && courierProfile && (
         <div className="animate-fade-up">
           <p className="mt-4 flex items-start gap-2 rounded-2xl bg-cream px-4 py-3 text-sm font-semibold text-cream-text">
             <ShieldCheck size={20} weight="bold" className="mt-0.5 shrink-0" aria-hidden />
             <span>
-              Your rider account is{" "}
-              {courierProfile?.status === "rejected"
-                ? "not approved yet. Please contact support so we can tell you what to fix."
-                : "waiting for approval."}{" "}
-              You cannot go online until an admin approves you and your documents are checked.
+              Upload each document below. You cannot go online until an
+              admin approves your documents and your rider account. You can
+              also finish this later from your rider Profile tab.
             </span>
           </p>
-          <h2 className="mt-6 text-base font-bold">Documents we will ask for</h2>
-          <ul className="mt-3 divide-y divide-teal-input">
-            {REQUIRED_DOCUMENTS.map((doc) => {
-              const submitted = courierProfile?.documents.find(
-                (d) => d.document_type === doc.type
-              );
-              return (
-                <li key={doc.type} className="flex min-h-[52px] items-center justify-between gap-3 py-3">
-                  <span className="text-sm font-semibold">{doc.label}</span>
-                  <span className="rounded-full bg-teal-input px-2.5 py-1 text-xs font-bold text-muted-light">
-                    {submitted ? submitted.status : "Not sent yet"}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-          <p className="helper mt-3">
-            Document upload is not ready yet, so there is nothing to send from here today. Delivery photos work separately once you are approved.
-            We will ask for these before your first job — please do not ride on an
-            expired licence or insurance.
-          </p>
+          <div className="mt-6">
+            <RiderDocuments
+              profile={courierProfile}
+              onProfileChange={setCourierProfile}
+            />
+          </div>
           <button type="button" className="btn-primary mt-6" onClick={finishLater}>
-            Done
+            Done for now
           </button>
         </div>
       )}

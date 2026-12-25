@@ -2,7 +2,6 @@ from app.modules.couriers.router import router
 from app.modules.couriers.schemas import (
     AvailabilityUpdate,
     CourierDocumentResponse,
-    CourierDocumentUpload,
     CourierOnboardingRequest,
     CourierProfileResponse,
     CourierVehicleCreate,
