@@ -1,7 +1,9 @@
 # AGENTS.md
 
-Ride-hailing for Abuja (FCT) only. Backend: FastAPI. Frontend: Next.js.
-Working name: `APP_NAME` (set in one config file and never hardcoded).
+Dispatch (package delivery) for Abuja (FCT) only. Backend: FastAPI.
+Frontend: Next.js. RouteFlow carries parcels, not passengers — it is not
+ride-hailing. Working name: `APP_NAME` (set in one config file and never
+hardcoded in product copy paths that already read config).
 
 ## 0. Before writing code
 
@@ -12,40 +14,66 @@ If the repository already has code:
 3. Wait for approval before deleting files, changing the database schema or swapping a library.
 4. Change in place. Do not rebuild working parts.
 
-If the repository is empty, follow section 11 in order.
-
 ## 1. Product
 
-| Borrowed idea | From | Our rule |
-|---|---|---|
-| Map-first booking, short flow, clear price per category | Bolt | Home screen is the map and one "Where to?" field |
-| Upfront fare, trip PIN, share trip, two-way ratings | Uber | Trip cannot start without the rider's PIN |
-| Rider offers a price, drivers accept or counter | inDrive | Optional "Offer your fare" mode |
+Borrow interaction patterns only (map-first booking, bottom sheet, live
+tracking timeline, upfront price, one primary action). Never copy another
+product's logo, name, icons, illustrations, colours or wording. RouteFlow's
+chosen reference direction is deep teal / pale mint / cream with Instant and
+Schedule delivery cards, vehicle-type selection, and rider Available
+Requests.
 
-Borrow interaction patterns only. Never copy their logos, names, icons, illustrations, colors or wording.
+**Version 1:** Abuja (FCT) only, instant + scheduled parcel delivery,
+motorbike / car / van, English, card (Paystack) / transfer / cash on
+delivery. Sender or receiver can pay.
 
-**Version 1:** cars only, FCT only, cash and Paystack, English.
-**Not in version 1:** motorcycles, tricycles, delivery, pooling, scheduled rides, surge pricing.
+**Not in version 1:** carrying passengers, pooling, surge pricing, deliveries
+outside the FCT, prohibited items (cash, fuel, gas cylinders, weapons,
+illegal items).
 
-Roles: rider, driver, admin.
+Roles: customer/shop, rider/courier, admin.
+
+Every delivery has: pickup and drop-off (landmark-friendly), package type
+and quantity, receiver name and phone, gate/estate instruction, vehicle
+type, upfront price breakdown, pickup code, receiver code, photo proof of
+pickup and delivery, and a receipt. The receiver code is shared only when
+the parcel arrives; the rider must not hand over the parcel before it
+matches.
 
 ## 2. Legal gate (do before public launch)
 
-- The FCT requires e-hailing operators to be licensed through the Directorate of Road Traffic Services (DRTS-FCT). Confirm current requirements with DRTS directly.
-- Confirm driver and vehicle requirements (hackney permit, e-hailing plate, license class, insurance, inspection) and store each as a driver document with an expiry date.
-- Follow the Nigeria Data Protection Act 2023: consent, privacy notice, limited retention, account deletion.
+- Confirm current FCT requirements for dispatch/courier operators directly
+  with the relevant authorities; do not assume ride-hailing rules apply.
+- Confirm rider and vehicle requirements (licence class, vehicle papers,
+  insurance, inspection) and store each as a rider document with an expiry
+  date. A rider goes online only when approved and no document is expired.
+- Follow the Nigeria Data Protection Act 2023: consent, privacy notice,
+  limited retention, account deletion.
 
 ## 3. Stack
 
-**Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 (async), Alembic, PostgreSQL with PostGIS, Redis, a background worker (ARQ), pytest.
+**Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 (async),
+Alembic, PostgreSQL with PostGIS, Redis, a background worker (ARQ), pytest.
 
-**Frontend:** Next.js App Router, TypeScript strict, Tailwind, TanStack Query, Zustand (UI state only), Zod, MapLibre GL or Google Maps behind one `MapProvider` interface.
+**Frontend:** Next.js App Router, TypeScript strict, Tailwind, TanStack
+Query, Zustand (UI state only), Zod, Phosphor icons (one set, one weight),
+MapLibre GL or Google Maps behind one `MapProvider` interface.
 
-**Services, each behind an interface with a fake for local development:** SMS OTP (Termii), payments (Paystack), maps, routing and place search, file storage (S3-compatible), push notifications.
+**Services, each behind an interface with a fake for local development:**
+SMS OTP (Termii), payments (Paystack), maps, routing and place search, file
+storage (S3-compatible), push notifications.
 
 Use the versions already in the lockfile. Ask before adding a dependency.
 
-**Web limitation:** a browser cannot reliably send location while the screen is off or the app is in the background. The rider app can be a PWA. Before real drivers use it, the driver app must be wrapped with Capacitor (with a background location plugin) or built natively.
+**Web limitation:** a browser cannot reliably send location while the screen
+is off or the app is in the background. The customer/shop app is a PWA.
+Before real riders use it, the rider app must be wrapped with Capacitor
+(with a background location plugin) or built natively. A service worker for
+offline PWA support is a planned step, not yet added.
+
+**Prototype data:** phase 1 UI uses clearly named mock data in
+`apps/web/src/lib/mock/` with realistic Abuja examples. Prototype prices are
+not real rates. Do not present mock figures as real business stats.
 
 ## 4. Structure
 
@@ -53,51 +81,75 @@ Use the versions already in the lockfile. Ask before adding a dependency.
 apps/
   api/app/
     core/          config, security, db, redis
-    modules/       auth, riders, drivers, pricing, trips, offers,
+    modules/       auth, customers, riders, pricing, deliveries,
                    matching, payments, ratings, safety, admin
                    (each: router, schemas, service, repository, models)
     workers/
   web/src/
-    app/(rider)/   app/(driver)/   app/(admin)/
-    features/      booking, trip, wallet, onboarding
-    components/ui/
-    lib/           api client, socket, map, money, config
+    app/           / (customer + rider PWA), /dashboard, auth, admin
+    features/      dispatch (DispatchApp, Dashboard), booking, wallet
+    components/    Logo, AbujaMap, ui/
+    lib/           api client, socket, map, money, config, mock/
 ```
 
-Routers validate and call services. Services hold business rules. Repositories run queries. Components never call `fetch` directly.
+Note: `apps/api` still contains the earlier ride-hailing scaffold
+(`trips`, `drivers`, `offers`). Migrating it to deliveries is a separate,
+approved phase; do not silently rename schema or delete modules.
+
+Routers validate and call services. Services hold business rules.
+Repositories run queries. Components never call `fetch` directly.
 
 ## 5. Data model
 
-`users`, `driver_profiles`, `driver_documents`, `vehicles`, `service_area`, `landmarks`, `fare_rules`, `trips`, `trip_events`, `offers`, `driver_locations`, `payments`, `ledger_entries`, `ratings`, `sos_alerts`, `audit_logs`.
+`users`, `shop_profiles`, `rider_profiles`, `rider_documents`, `vehicles`,
+`service_area`, `landmarks`, `fare_rules`, `deliveries`, `delivery_events`,
+`rider_locations`, `payments`, `ledger_entries`, `ratings`, `audit_logs`.
 
 - IDs are UUIDs. Timestamps are stored in UTC and shown in Africa/Lagos.
 - Money is an integer number of kobo. Never use floats.
-- Balances come from `ledger_entries`, which is append-only.
-- Latest driver positions live in Redis (GEO). Only trip paths are saved to Postgres.
+- Balances come from `ledger_entries`, which is append-only. Cash on
+  delivery collected by a rider is a ledger entry, never an edited balance.
+- Latest rider positions live in Redis (GEO). Only delivery paths are saved
+  to Postgres.
 
-## 6. Trip rules
+## 6. Delivery rules
 
 ```
-requested -> offered -> accepted -> arrived -> in_progress -> completed
-requested | offered | accepted | arrived -> cancelled
-requested | offered -> expired
+requested -> assigned -> picked_up -> on_the_way -> delivered
+requested | assigned -> cancelled
+requested -> expired
+assigned | picked_up | on_the_way -> failed (receiver unreachable, etc.)
 ```
 
-- Only the trip service changes status. Every change writes a `trip_events` row.
-- Invalid transitions return 409.
-- Accepting is atomic (row lock or conditional update). Two drivers can never win one trip.
-- A driver has at most one active trip. So does a rider.
-- `POST` requests that create trips or payments require an `Idempotency-Key`.
+- Only the delivery service changes status. Every change writes a
+  `delivery_events` row. Invalid transitions return 409.
+- Accepting is atomic (row lock or conditional update). Two riders can never
+  win one delivery. A rider has at most one active delivery in v1.
+- `POST` requests that create deliveries or payments require an
+  `Idempotency-Key`.
+- Pickup requires the pickup code; completion requires the receiver code
+  and a delivery photo. Codes are single-use and rate-limited.
 
-**Service area:** an FCT polygon in PostGIS. Pickup and drop-off must both be inside it, checked on the server. Outside it, show: "We only operate within Abuja (FCT)."
+**Service area:** an FCT polygon in PostGIS. Pickup and drop-off must both
+be inside it, checked on the server. Outside it, show: "We only operate
+within Abuja (FCT)."
 
-**Matching:** search online, approved drivers within 3 km, then 5 km, then 8 km. Rank by pickup time, then rating and acceptance rate. Each request stays open 20 seconds. Expire the trip after 3 minutes. All values are configurable.
+**Matching:** search online, approved riders near pickup first, widening the
+radius. Rank by pickup time, then rating and acceptance rate. Each request
+stays open for a configurable window, then expires. All values configurable.
 
-**Fare:** `max(minimum, base + per_km * km + per_min * minutes) + booking_fee`, rounded to the nearest ₦50. Rates are edited in admin. Ask the owner for real rates; do not invent them.
+**Price:** upfront, by vehicle type:
+`max(minimum, base + per_km * km) + service_fee`, rounded to the nearest
+₦50, shown as a breakdown with no hidden charges. Rates are edited in
+admin. Ask the owner for real rates; do not invent them. Who pays (sender
+or receiver) and payment type (card, transfer, cash on delivery) are part
+of the delivery, not an afterthought.
 
-**Offer your fare:** the rider enters a price no lower than a set percentage of the estimate. Drivers accept or counter once. The rider picks one. Offers expire after 30 seconds.
-
-**Commission:** configurable percentage. Card trips credit the driver minus commission. Cash trips debit the commission from the driver wallet. Block new requests when debt passes the limit.
+**Commission and COD:** configurable commission percentage. Card/transfer
+deliveries credit the rider minus commission. Cash deliveries debit
+commission from the rider wallet; COD cash collected for a shop is tracked
+in the ledger and remitted on a schedule. Block new requests when rider
+debt passes the limit.
 
 ## 7. API
 
@@ -106,95 +158,139 @@ Prefix `/v1`. Errors use one shape: `{ "code": "", "message": "", "details": {} 
 ```
 POST /auth/otp/request        POST /auth/otp/verify       POST /auth/refresh
 GET  /places/search           POST /quotes
-POST /trips                   GET  /trips/{id}            POST /trips/{id}/cancel
-POST /trips/{id}/accept       POST /trips/{id}/arrive     POST /trips/{id}/start
-POST /trips/{id}/complete     POST /trips/{id}/offers     POST /offers/{id}/accept
-POST /trips/{id}/rating       POST /trips/{id}/sos        POST /trips/{id}/share
-POST /drivers/documents       PUT  /drivers/availability
-GET  /drivers/earnings        POST /payments/initialize   POST /webhooks/paystack
-/admin/*   drivers, documents, trips, fares, payouts, alerts
-WS  /ws    trip status, offers, driver position
+POST /deliveries              GET  /deliveries/{id}       POST /deliveries/{id}/cancel
+POST /deliveries/{id}/accept  POST /deliveries/{id}/arrive
+POST /deliveries/{id}/pickup  POST /deliveries/{id}/complete
+POST /deliveries/{id}/rating  POST /deliveries/{id}/share
+POST /riders/documents        PUT  /riders/availability
+GET  /riders/earnings         POST /payments/initialize   POST /webhooks/paystack
+/admin/*   riders, documents, deliveries, fares, payouts, alerts
+WS  /ws    delivery status, rider position
 ```
 
-The WebSocket is authenticated. Clients reconnect with backoff, then refetch the trip, because the server is the source of truth. Publish events through Redis so more than one API instance works.
+The WebSocket is authenticated. Clients reconnect with backoff, then refetch
+the delivery, because the server is the source of truth. Publish events
+through Redis so more than one API instance works.
 
 ## 8. Security and safety
 
-- Phone OTP login. Rate limit by phone and IP. Codes expire in 5 minutes, five attempts.
+- Phone OTP login. Rate limit by phone and IP. Codes expire in 5 minutes,
+  five attempts.
 - Short access tokens, rotating refresh tokens in httpOnly cookies.
 - Check role and ownership on every request.
 - Verify Paystack webhook signatures and verify each transaction server-side.
-- Driver documents are private files served by expiring links.
-- A driver goes online only when approved and no document is expired.
-- Riders see driver photo, name, plate, car and color before boarding.
-- SOS calls 112, alerts admin and records the location. Share-trip links expire.
-- Never log OTPs, tokens, card data or ID numbers. Secrets come from the environment.
+- Rider documents and proof photos are private files served by expiring links.
+- Customers see rider photo, name, plate, vehicle and colour before pickup.
+- Share-tracking links expire. Support contact is reachable from tracking.
+- Never log OTPs, tokens, card data or ID numbers. Secrets come from the
+  environment.
 
 ## 9. Design
 
-The feel: a dependable city utility. The map is the interface; everything else is a sheet or a bar.
+The feel: warm, dependable, customer-friendly. Plain words, one obvious
+action at a time, price always clear. The map is the interface during
+booking and tracking; everything else is a sheet or a bar. Desktop is an
+operations dashboard: action list first (late, unassigned, failed), map
+second, detail panel third.
 
 ### Tokens
 
-| Token | Light | Dark | Use |
-|---|---|---|---|
-| surface | `#FFFFFF` | `#000000` | sheets, pages |
-| raised | `#F2F3F5` | `#17191C` | inputs, selected rows |
-| text | `#000000` | `#FFFFFF` | main text |
-| muted | `#5C6168` | `#A2A8B0` | secondary text |
-| accent | `#1D4ED8` | `#3B6FF0` | primary button, route line |
-| danger | `#C62828` | `#E5484D` | SOS, destructive actions |
+| Token | Value | Use |
+|---|---|---|
+| teal | `#006B74` | primary button, route line, active states |
+| teal-deep | `#003F45` | headings on mint, sidebar, drop-off pin |
+| mint | `#D7ECEC` | selected cards, highlights |
+| mint-soft | `#EAF4F4` | page wash, soft panels |
+| input | `#EEF3F3` | input fields, unselected cards |
+| cream | `#FFF3D6` | in-progress, needs-attention |
+| ink | `#12292C` | main text |
+| muted | `#51666A` | secondary text (AA on white) |
+| danger | `#C62828` | destructive actions, failed states |
 
-- Font: Figtree. Sizes 13, 15, 17, 22, 28. Weights 400, 600, 700. Tabular figures for prices and times.
-- Spacing: multiples of 4. Screen padding 16.
-- Radius: sheet 16 (top only), buttons and inputs 10, avatars round.
-- One shadow, used only on things floating over the map.
-- Icons: one set (Phosphor), one weight.
-- Touch targets at least 48px. Primary button is full width, 56px, fixed at the bottom.
-- Motion: only sheet movement, the moving car and the request countdown. Respect reduced motion.
+- Font: Figtree. Sizes 13, 15, 17, 22, 28. Weights 400, 600, 700. Tabular
+  figures for prices, codes and times.
+- Spacing: multiples of 4. Screen padding 20 on mobile.
+- Radius: sheet 28 (top only), cards 24, buttons and inputs 14, avatars round.
+- One soft shadow for things floating over the map; cards use a lighter one.
+- Icons: Phosphor, one weight. No emoji as UI icons.
+- Logo A everywhere: an R formed by a route ending in a location pin, mint
+  parcel in the counter (`components/Logo.tsx`, colour/white/tile variants).
+- Touch targets at least 48px. Primary button is full width, 56px.
+- Motion: purposeful and spring-like — sheet morph between stages while the
+  map persists, route-line draw, gliding rider marker, price count-up,
+  timeline fill, success check draw. 200-500ms, transform/opacity only.
+  Respect reduced motion. No gradients (except the onboarding photo scrim),
+  glows, glass effects, blobs, or sparkle icons.
+
+### Customer screens
+
+1. **Onboarding:** Abuja hero photo, Logo A, "Send a parcel across Abuja in
+   a few taps", Get Started, Sign in, page dots.
+2. **Home:** greeting, cream delivery-in-progress card, Instant Delivery
+   (mint) and Schedule Delivery cards, recent deliveries with Send again,
+   bottom nav (Home, Deliveries, Wallet, Account).
+3. **Booking step 1 of 3:** map, "Where should we pick it up?", "Where is it
+   going?", landmark chips (Banex, Berger, Area 1, Jabi, estate gates),
+   vehicle type bike/car/van with prices. Schedule adds day/time slots.
+4. **Step 2, parcel details:** what are you sending, prohibited-items note,
+   quantity stepper, who pays (Me/Receiver large cards), payment type large
+   rows, receiver name/phone, gate instruction with helper text, parcel photo.
+5. **Step 3, check and book:** summary, pickup/delivery photo tiles, price
+   breakdown, "No hidden charges", Request rider with total.
+6. **Finding rider:** radar pulse on the map, honest status, cancel.
+7. **Rider assigned / live tracking:** plate number large, rider name,
+   rating, call/message, pickup code, receiver code explained, ETA as a
+   range, timeline Accepted → Picked up → On the way → Delivered, share
+   tracking, get help.
+8. **Delivered:** success check, proof photos, receipt breakdown, star
+   rating, Send another parcel, report a problem.
 
 ### Rider screens
 
-1. **Home:** full map, nearby cars, "Where to?" field, saved places, recent trips.
-2. **Search:** pickup and destination, results with area names, "Set on map". Support landmarks, since many Abuja trips are described that way (for example Banex, Berger, Area 1).
-3. **Choose ride:** route on map; rows showing car type, pickup time and price; payment method; button reads "Request Economy".
-4. **Finding driver:** cancel button and, in offer mode, a list of driver offers.
-5. **Driver coming:** plate number is the largest text. Driver, car, PIN, call, share, cancel.
-6. **On trip:** destination, arrival time, share, SOS.
-7. **Receipt:** fare breakdown, rating, report a problem.
+1. **Available Requests:** category, recipient, pickup, drop-off, distance,
+   pay, cash to collect, Reject / Accept. Online toggle.
+2. **Active job:** one big action at a time (arrived → pickup code → deliver
+   → receiver code → complete), call, navigate, problem button.
+3. **Earnings, Bookings, Profile** (documents, bank account, support).
 
-### Driver screens
+### Desktop dashboard
 
-1. **Home:** map, large Go online button, today's earnings.
-2. **Request:** full sheet with fare, pickup distance, destination area, countdown, Accept, Decline, counter.
-3. **Trip:** one button at a time (Arrived, Start trip with PIN, End trip), Navigate opens Google Maps.
-4. **Earnings and wallet.** 5. **Documents** with status and expiry.
-
-### Admin
-
-Plain, dense tables. Document review, live trips, fare rules, payouts, SOS queue.
+Sidebar, search by ID/place/receiver/rider, KPI strip, jobs queue with
+All / Needs attention / In transit / Delivered filters, live map with the
+selected route, job detail panel with timeline and actions, create-delivery
+drawer with live pricing, riders view, Wallet & COD view. Needs-attention
+reasons in plain words ("No rider yet · waiting 12 min").
 
 ### Every screen needs
 
-Loading, empty, error, offline and permission-denied states. Design for 360px width, weak networks and low-end Android first.
+Loading, empty, error, offline and permission-denied states. Design for
+360px width, weak networks and low-end Android first. Status is never shown
+by colour alone. Inline form errors say what to fix, next to the field.
 
 ## 10. No generated-looking output
 
 **Interface**
-- No gradients, glows, glass effects, blobs, sparkle icons or emoji.
-- No grid of identical feature cards, no tiny all-caps labels above headings, no fake stats or testimonials.
-- No placeholder text such as "Lorem ipsum" or "John Doe". Use realistic Abuja data in seeds only.
+- No gradients (onboarding photo scrim excepted), glows, glass effects,
+  blobs, sparkle icons or emoji.
+- No grid of identical feature cards, no tiny all-caps labels above
+  headings, no fake stats or testimonials. Prototype figures are labelled
+  as example data in code and, where a user could mistake them for real
+  money, in the UI.
+- No placeholder text such as "Lorem ipsum" or "John Doe". Use realistic
+  Abuja data in seeds and mock data only.
 
 **Copy**
-- Short and literal: "Request ride", "Driver is 4 min away".
-- No slogans such as "seamless", "elevate", "unlock" or "your journey, reimagined".
+- Short, plain, customer-friendly: "Where is it going?", "Who will pay?",
+  "See price", "Musa is 6-9 mins away".
+- No slogans such as "seamless", "elevate", "unlock" or "your journey,
+  reimagined".
 - Errors say what happened and what to do next.
 
 **Code and repository**
 - Comments explain why, never what. No banner comments or commented-out code.
 - No mentions of AI tools in code, comments, commit messages or co-author lines.
 - No unused files, speculative abstractions or auto-written extra documentation.
-- Commits are small and plain: `add trip cancel rules`.
+- Commits are small and plain: `add dispatch booking flow`.
 
 ## 11. Build order
 
@@ -202,19 +298,21 @@ Finish and test each phase before the next.
 
 | Phase | Build | Done when |
 |---|---|---|
-| 1 | Setup, Docker Compose, config, database, design tokens | App and API start with one command |
-| 2 | OTP auth, roles | Rider and driver can sign in |
-| 3 | Driver onboarding, admin approval | Unapproved driver cannot go online |
-| 4 | Map, place search, FCT boundary, quotes | Trips outside FCT are rejected |
-| 5 | Trip lifecycle, matching, WebSocket | Two browsers complete a cash trip |
-| 6 | Offer your fare | Rider picks a countered price |
-| 7 | Paystack, ledger, commission | Replayed webhook does not double credit |
-| 8 | Ratings, SOS, share trip, admin | Alerts appear in admin |
-| 9 | Driver app wrapper, push, monitoring | Location updates with screen off |
+| 1 | Design system, Logo A, PWA manifest/icons, customer + rider UI, desktop dashboard, mock data | Flow taps through end to end; lint, type-check and build pass |
+| 2 | Migrate API trips → deliveries, quotes, FCT boundary | Quote and delivery creation tested; outside-FCT rejected |
+| 3 | OTP auth, roles, shop/rider onboarding, admin approval | Unapproved rider cannot go online |
+| 4 | Matching, delivery lifecycle, codes, photo proof, WebSocket tracking | Two browsers complete a cash delivery |
+| 5 | Paystack, COD ledger, commission, payouts | Replayed webhook does not double credit |
+| 6 | Ratings, share tracking, admin, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
+| 7 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
 
 ## 12. Working rules
 
 - State a short plan before each task. Change only what the task needs.
-- Required tests: fare math, state transitions, concurrent accept, webhook replay, permissions, FCT boundary.
-- Before saying a task is done, run `ruff`, `mypy`, `pytest`, `eslint`, `tsc` and the web build. Report what failed or was not run.
-- Ask when a business rule is missing. Do not guess prices, commissions or legal requirements.
+- Required tests: price math, state transitions, concurrent accept, webhook
+  replay, permissions, FCT boundary, code verification.
+- Before saying a task is done, run `ruff`, `mypy`, `pytest` for API changes
+  and `npm run lint`, `npm run type-check`, `npm run build` for web changes.
+  Report what failed or was not run.
+- Ask when a business rule is missing. Do not guess prices, commissions or
+  legal requirements. Prototype prices in mock data are examples only.

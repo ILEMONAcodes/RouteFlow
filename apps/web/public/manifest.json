@@ -1,35 +1,33 @@
 {
-  "name": "RouteFlow Abuja",
+  "name": "RouteFlow — Dispatch delivery in Abuja",
   "short_name": "RouteFlow",
-  "description": "Smart ride-hailing across Abuja (FCT)",
+  "description": "Send a parcel across Abuja in a few taps. Instant and scheduled dispatch with live tracking, receiver code, and photo proof.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#FFFFFF",
-  "theme_color": "#1D4ED8",
+  "background_color": "#EAF4F4",
+  "theme_color": "#006B74",
   "orientation": "portrait-primary",
   "icons": [
-    {
-      "src": "/icon-192.svg",
-      "sizes": "192x192",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "/icon-512.svg",
-      "sizes": "512x512",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.svg", "sizes": "512x512", "type": "image/svg+xml", "purpose": "any" }
   ],
-  "categories": ["travel", "navigation"],
-  "screenshots": [],
+  "categories": ["business", "productivity"],
   "shortcuts": [
     {
-      "name": "Book a Ride",
-      "short_name": "Book",
-      "description": "Request a ride now",
-      "url": "/rider",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "name": "Send a parcel",
+      "short_name": "Send",
+      "description": "Book a dispatch rider now",
+      "url": "/",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Dispatch dashboard",
+      "short_name": "Dashboard",
+      "description": "Live jobs, riders, and cash on delivery",
+      "url": "/dashboard",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }
