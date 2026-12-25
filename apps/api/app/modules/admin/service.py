@@ -3,29 +3,30 @@ from uuid import UUID
 
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models import (
+    CourierDocument,
+    CourierProfile,
+    CourierStatus,
+    Delivery,
+    DeliveryStatus,
     DocumentStatus,
-    DriverDocument,
-    DriverProfile,
-    DriverStatus,
-    FareRule,
+    IncidentAlert,
+    IncidentStatus,
     LedgerEntry,
-    SOSAlert,
-    SOSStatus,
-    Trip,
-    TripStatus,
+    PriceRule,
     User,
     UserRole,
 )
 from app.modules.admin.schemas import (
+    CourierListItem,
+    DeliveryListItem,
     DocumentReviewRequest,
-    DriverListItem,
-    FareRuleAdminResponse,
+    IncidentAlertListItem,
     PayoutRequest,
     PayoutResponse,
-    SOSAlertListItem,
-    TripListItem,
+    PriceRuleAdminResponse,
 )
 
 
@@ -33,20 +34,20 @@ class AdminService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def list_drivers(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[DriverListItem]:
+    async def list_couriers(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[CourierListItem]:
         query = (
-            select(DriverProfile, User)
-            .join(User, DriverProfile.user_id == User.id)
-            .order_by(desc(DriverProfile.created_at))
+            select(CourierProfile, User)
+            .join(User, CourierProfile.user_id == User.id)
+            .order_by(desc(CourierProfile.created_at))
             .limit(limit)
             .offset(offset)
         )
         if status:
-            query = query.where(DriverProfile.status == DriverStatus(status))
+            query = query.where(CourierProfile.status == CourierStatus(status))
 
         result = await self.db.execute(query)
         return [
-            DriverListItem(
+            CourierListItem(
                 id=str(profile.id),
                 user_id=str(user.id),
                 full_name=user.full_name,
@@ -55,15 +56,15 @@ class AdminService:
                 license_number=profile.license_number,
                 license_expiry=profile.license_expiry,
                 rating=float(profile.rating),
-                total_trips=profile.total_trips,
+                total_deliveries=profile.total_deliveries,
                 is_online=profile.is_online,
                 created_at=profile.created_at,
             )
             for profile, user in result.all()
         ]
 
-    async def review_document(self, document_id: UUID, data: DocumentReviewRequest) -> DriverDocument:
-        document = await self.db.get(DriverDocument, document_id)
+    async def review_document(self, document_id: UUID, data: DocumentReviewRequest) -> CourierDocument:
+        document = await self.db.get(CourierDocument, document_id)
         if not document:
             raise ValueError("Document not found")
 
@@ -77,39 +78,42 @@ class AdminService:
         await self.db.flush()
         return document
 
-    async def list_trips(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[TripListItem]:
+    async def list_deliveries(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[DeliveryListItem]:
+        customer = aliased(User)
+        courier = aliased(User)
         query = (
-            select(Trip, User)
-            .outerjoin(User, Trip.driver_id == User.id)
-            .order_by(desc(Trip.created_at))
+            select(Delivery, customer, courier)
+            .join(customer, Delivery.customer_id == customer.id)
+            .outerjoin(courier, Delivery.courier_id == courier.id)
+            .order_by(desc(Delivery.created_at))
             .limit(limit)
             .offset(offset)
         )
         if status:
-            query = query.where(Trip.status == TripStatus(status))
+            query = query.where(Delivery.status == DeliveryStatus(status))
 
         result = await self.db.execute(query)
         return [
-            TripListItem(
-                id=str(trip.id),
-                status=trip.status.value,
-                rider_name="",  # Would need rider join
-                driver_name=user.full_name if user else None,
-                pickup_address=trip.pickup_address,
-                dropoff_address=trip.dropoff_address,
-                fare_final_kobo=trip.fare_final_kobo,
-                requested_at=trip.requested_at,
+            DeliveryListItem(
+                id=str(delivery.id),
+                status=delivery.status.value,
+                customer_name=customer_user.full_name or "",
+                courier_name=courier_user.full_name if courier_user else None,
+                pickup_address=delivery.pickup_address,
+                dropoff_address=delivery.dropoff_address,
+                price_final_kobo=delivery.price_final_kobo,
+                requested_at=delivery.requested_at,
             )
-            for trip, user in result.all()
+            for delivery, customer_user, courier_user in result.all()
         ]
 
     async def process_payout(self, data: PayoutRequest) -> PayoutResponse:
-        driver = await self.db.get(User, data.driver_id)
-        if not driver or driver.role != UserRole.DRIVER:
-            raise ValueError("Driver not found")
+        courier = await self.db.get(User, data.courier_id)
+        if not courier or courier.role != UserRole.COURIER:
+            raise ValueError("Courier not found")
 
         balance_result = await self.db.execute(
-            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0)).where(LedgerEntry.user_id == driver.id)
+            select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0)).where(LedgerEntry.user_id == courier.id)
         )
         balance = balance_result.scalar() or 0
 
@@ -117,39 +121,39 @@ class AdminService:
             raise ValueError("Insufficient balance")
 
         entry = LedgerEntry(
-            user_id=driver.id,
+            user_id=courier.id,
             entry_type="payout",
             amount_kobo=-data.amount_kobo,
             balance_after_kobo=balance - data.amount_kobo,
             reference=data.reference,
-            description=f"Admin payout to driver {driver.id}",
+            description=f"Admin payout to courier {courier.id}",
         )
         self.db.add(entry)
         await self.db.flush()
 
         return PayoutResponse(
             id=str(entry.id),
-            driver_id=str(driver.id),
+            courier_id=str(courier.id),
             amount_kobo=data.amount_kobo,
             reference=data.reference,
             status="completed",
             created_at=entry.created_at,
         )
 
-    async def list_sos_alerts(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[SOSAlertListItem]:
+    async def list_incident_alerts(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[IncidentAlertListItem]:
         query = (
-            select(SOSAlert, User)
-            .join(User, SOSAlert.user_id == User.id)
-            .order_by(desc(SOSAlert.created_at))
+            select(IncidentAlert, User)
+            .join(User, IncidentAlert.user_id == User.id)
+            .order_by(desc(IncidentAlert.created_at))
             .limit(limit)
             .offset(offset)
         )
         if status:
-            query = query.where(SOSAlert.status == SOSStatus(status))
+            query = query.where(IncidentAlert.status == IncidentStatus(status))
 
         result = await self.db.execute(query)
         return [
-            SOSAlertListItem(
+            IncidentAlertListItem(
                 id=str(alert.id),
                 user_id=str(user.id),
                 user_name=user.full_name,
@@ -163,6 +167,6 @@ class AdminService:
             for alert, user in result.all()
         ]
 
-    async def get_fare_rules(self) -> list[FareRuleAdminResponse]:
-        result = await self.db.execute(select(FareRule).order_by(FareRule.category))
-        return [FareRuleAdminResponse.model_validate(r) for r in result.scalars().all()]
+    async def get_price_rules(self) -> list[PriceRuleAdminResponse]:
+        result = await self.db.execute(select(PriceRule).order_by(PriceRule.vehicle_type))
+        return [PriceRuleAdminResponse.model_validate(r) for r in result.scalars().all()]

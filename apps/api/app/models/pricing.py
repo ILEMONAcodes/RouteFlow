@@ -6,21 +6,21 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base, created_at, updated_at, uuid_pk
 
 
-class VehicleCategory(str, enum.Enum):
-    ECONOMY = "economy"
-    COMFORT = "comfort"
-    PREMIUM = "premium"
+class VehicleType(str, enum.Enum):
+    BIKE = "bike"
+    CAR = "car"
+    VAN = "van"
 
 
-class FareRule(Base):
-    __tablename__ = "fare_rules"
+class PriceRule(Base):
+    __tablename__ = "price_rules"
 
     id: Mapped[uuid_pk]
-    category: Mapped[VehicleCategory] = mapped_column(Enum(VehicleCategory), nullable=False, unique=True)
+    vehicle_type: Mapped[VehicleType] = mapped_column(Enum(VehicleType), nullable=False, unique=True)
     base_kobo: Mapped[int] = mapped_column(nullable=False)
     per_km_kobo: Mapped[int] = mapped_column(nullable=False)
     per_min_kobo: Mapped[int] = mapped_column(nullable=False)
-    booking_fee_kobo: Mapped[int] = mapped_column(nullable=False)
+    service_fee_kobo: Mapped[int] = mapped_column(nullable=False)
     minimum_kobo: Mapped[int] = mapped_column(nullable=False)
     rounding_increment_kobo: Mapped[int] = mapped_column(nullable=False, default=50)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
@@ -28,7 +28,7 @@ class FareRule(Base):
     updated_at: Mapped[updated_at]
 
     __table_args__ = (
-        UniqueConstraint("category", name="uq_fare_rules_category"),
+        UniqueConstraint("vehicle_type", name="uq_price_rules_vehicle_type"),
     )
 
 

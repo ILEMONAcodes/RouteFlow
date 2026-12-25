@@ -1,7 +1,7 @@
 [project]
 name = "routeflow-api"
 version = "0.1.0"
-description = "RouteFlow Abuja ride-hailing API"
+description = "RouteFlow Abuja dispatch API"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -55,6 +55,13 @@ select = ["E", "F", "I", "UP", "B", "C4", "SIM", "T20", "ARG", "PTH", "ERA", "PL
 ignore = ["S101", "TRY003", "ARG001", "ARG002"]
 fixable = ["ALL"]
 unfixable = ["T20"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI Depends() in argument defaults is the framework idiom.
+"app/modules/*/router.py" = ["B008"]
+"app/main.py" = ["B008"]
+# Alembic migrations are generated-style schema snapshots.
+"migrations/versions/*.py" = ["E501"]
 
 [tool.ruff.format]
 quote-style = "double"

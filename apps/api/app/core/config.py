@@ -44,20 +44,18 @@ class Settings(BaseSettings):
     matching_expanded_radius_km: float = 5.0
     matching_max_radius_km: float = 8.0
     matching_request_timeout_seconds: int = 20
-    matching_trip_expiry_minutes: int = 3
+    matching_delivery_expiry_minutes: int = 3
 
-    offer_mode_min_percentage_of_estimate: int = 70
-    offer_mode_expiry_seconds: int = 30
 
     commission_percentage: float = 0.20
-    driver_debt_limit_kobo: int = 50000
+    courier_debt_limit_kobo: int = 50000
 
-    fare_base_kobo: int = 500
-    fare_per_km_kobo: int = 200
-    fare_per_min_kobo: int = 50
-    fare_booking_fee_kobo: int = 100
-    fare_minimum_kobo: int = 800
-    fare_rounding_increment_kobo: int = 50
+    price_base_kobo: int = 500
+    price_per_km_kobo: int = 200
+    price_per_min_kobo: int = 50
+    price_service_fee_kobo: int = 100
+    price_minimum_kobo: int = 800
+    price_rounding_increment_kobo: int = 50
 
 
 @lru_cache

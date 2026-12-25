@@ -3,19 +3,19 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class SOSSendRequest(BaseModel):
+class IncidentReportRequest(BaseModel):
     lat: float = Field(..., ge=-90, le=90)
     lng: float = Field(..., ge=-180, le=180)
     address: str | None = Field(None, max_length=500)
     notes: str | None = Field(None, max_length=1000)
-    trip_id: str | None = None
+    delivery_id: str | None = None
 
 
-class SOSAlertResponse(BaseModel):
+class IncidentAlertResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    trip_id: str | None
+    delivery_id: str | None
     user_id: str
     user_role: str
     status: str
@@ -27,10 +27,10 @@ class SOSAlertResponse(BaseModel):
     resolved_at: datetime | None
 
 
-class ShareTripRequest(BaseModel):
-    trip_id: str
+class ShareDeliveryRequest(BaseModel):
+    delivery_id: str
 
 
-class ShareTripResponse(BaseModel):
+class ShareDeliveryResponse(BaseModel):
     share_url: str
     expires_at: datetime

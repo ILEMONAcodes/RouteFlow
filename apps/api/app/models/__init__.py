@@ -1,37 +1,48 @@
 from app.models.audit import AuditLog
-from app.models.driver import (
+from app.models.courier import (
+    CourierDocument,
+    CourierProfile,
+    CourierStatus,
+    CourierVehicle,
     DocumentStatus,
     DocumentType,
-    DriverDocument,
-    DriverProfile,
-    DriverStatus,
-    Vehicle,
+)
+from app.models.delivery import (
+    Delivery,
+    DeliveryEvent,
+    DeliveryEventType,
+    DeliverySpeed,
+    DeliveryStatus,
+    PackageType,
+    PaymentMethod,
+    WhoPays,
 )
 from app.models.payment import LedgerEntry, Payment, PaymentProvider, PaymentStatus
-from app.models.pricing import FareRule, Landmark, ServiceArea, VehicleCategory
+from app.models.pricing import Landmark, PriceRule, ServiceArea, VehicleType
 from app.models.rating import Rating
-from app.models.safety import DriverLocation, SOSAlert, SOSStatus
-from app.models.trip import Offer, PaymentMethod, Trip, TripEvent, TripEventType, TripStatus
+from app.models.safety import CourierLocation, IncidentAlert, IncidentStatus
 from app.models.user import OTPCode, User, UserRole
 
 __all__ = [
     "User",
     "UserRole",
     "OTPCode",
-    "DriverProfile",
-    "DriverStatus",
-    "Vehicle",
-    "DriverDocument",
+    "CourierProfile",
+    "CourierStatus",
+    "CourierVehicle",
+    "CourierDocument",
     "DocumentType",
     "DocumentStatus",
-    "Trip",
-    "TripStatus",
-    "TripEvent",
-    "TripEventType",
-    "Offer",
+    "Delivery",
+    "DeliveryStatus",
+    "DeliveryEvent",
+    "DeliveryEventType",
+    "DeliverySpeed",
+    "PackageType",
+    "WhoPays",
     "PaymentMethod",
-    "FareRule",
-    "VehicleCategory",
+    "PriceRule",
+    "VehicleType",
     "ServiceArea",
     "Landmark",
     "Payment",
@@ -39,8 +50,8 @@ __all__ = [
     "PaymentProvider",
     "LedgerEntry",
     "Rating",
-    "SOSAlert",
-    "SOSStatus",
-    "DriverLocation",
+    "IncidentAlert",
+    "IncidentStatus",
+    "CourierLocation",
     "AuditLog",
 ]

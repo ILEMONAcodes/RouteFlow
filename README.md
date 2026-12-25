@@ -26,31 +26,40 @@ the approved design:
   live pricing, riders list, and Wallet & COD view.
 
 Prices, riders, and jobs in the UI are prototype examples
-(`apps/web/src/lib/mock/dispatch.ts`). No backend calls are made yet; the map
-is a stylized SVG standing in for MapLibre/Google behind the existing map
-interface. The FastAPI backend in `apps/api` still reflects the earlier
-ride-hailing scaffold and has not been migrated yet.
+(`apps/web/src/lib/mock/dispatch.ts`). No backend calls are made yet and the
+map is a stylized SVG. The FastAPI backend in `apps/api` has been renamed to
+dispatch (deliveries, couriers, customers, quotes) but is not wired to the UI
+yet. There is no service worker yet.
+
+The initial Alembic migration was rewritten for the dispatch schema while
+the product is pre-launch. Existing local databases must be recreated before
+running `alembic upgrade head`; do not upgrade an old local database in place.
 
 ## Stack
 
 - **Backend**: Python 3.12+, FastAPI, SQLAlchemy 2 (async), PostgreSQL with
   PostGIS, Redis, ARQ
-- **Frontend**: Next.js 14 App Router, TypeScript, Tailwind CSS, Phosphor
-  icons, TanStack Query, Zustand
-- **Services**: Termii (SMS OTP), Paystack (payments), MapLibre/Google Maps,
+- **Frontend**: Next.js 14 App Router, TypeScript, Tailwind CSS, Phosphor icons
+- **Services**: Termii (SMS OTP), Paystack (payments), maps and routing provider,
   S3-compatible storage
 
 ## Structure
 
 ```
 apps/
-  api/          # FastAPI backend (to be migrated from trips to deliveries)
-  web/          # Next.js frontend
+  api/
+    app/
+      core/       # config, security, db, redis
+      models/     # user, courier, delivery, pricing, payment, rating, safety
+      modules/    # auth, customers, couriers, deliveries, pricing,
+                  # payments, ratings, safety, admin
+    migrations/   # Alembic; initial migration is the dispatch schema
+  web/
     src/
-      app/            # / customer+rider PWA, /dashboard, legacy auth/admin routes
+      app/            # / customer+rider PWA, /dashboard
       features/dispatch/  # DispatchApp (customer/rider), Dashboard
-      components/     # Logo (Logo A), AbujaMap, ui primitives
-      lib/            # api client, money (kobo), config, mock prototype data
+      components/     # Logo (Logo A), AbujaMap
+      lib/            # money (kobo), mock prototype data
     public/       # manifest, PWA icons, Abuja hero image
 ```
 
@@ -122,11 +131,11 @@ timeline fill) and respects `prefers-reduced-motion`.
 
 ## Next phase
 
-Wire the UI to the backend: migrate `trips` to `deliveries`, quotes endpoint
-for real rates, phone OTP auth, rider matching and availability, Paystack
-payments and COD ledger, WebSocket live tracking, photo proof upload, and a
-service worker for offline PWA support. Rider background location will need a
-Capacitor/native wrapper before real riders rely on it.
+Wire the UI to the backend: real quote rates set by the owner, phone OTP
+auth, courier matching and availability, Paystack payments and COD ledger,
+WebSocket live tracking, photo proof upload, and a service worker for offline
+PWA support. Rider background location will need a Capacitor/native wrapper
+before real riders rely on it.
 
 ## Legal
 

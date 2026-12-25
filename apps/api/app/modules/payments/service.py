@@ -9,13 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import (
-    DriverProfile,
+    CourierProfile,
+    Delivery,
+    DeliveryStatus,
     LedgerEntry,
     Payment,
     PaymentProvider,
     PaymentStatus,
-    Trip,
-    TripStatus,
 )
 from app.modules.payments.schemas import (
     PaymentInitializeRequest,
@@ -31,25 +31,32 @@ class PaymentService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def initialize_payment(self, rider_id: UUID, data: PaymentInitializeRequest) -> PaymentInitializeResponse:
-        trip = await self.db.get(Trip, data.trip_id)
-        if not trip or trip.rider_id != rider_id:
-            raise ValueError("Trip not found")
+    async def initialize_payment(self, customer_id: UUID, data: PaymentInitializeRequest) -> PaymentInitializeResponse:
+        delivery = await self.db.get(Delivery, data.delivery_id)
+        if not delivery or delivery.customer_id != customer_id:
+            raise ValueError("Delivery not found")
 
-        if trip.payment_method.value != "card":
-            raise ValueError("Trip is not a card payment")
+        if delivery.payment_method.value not in ("card", "transfer"):
+            raise ValueError("Delivery is not a card or transfer payment")
 
-        if trip.status != TripStatus.ACCEPTED and trip.status != TripStatus.ARRIVED:
-            raise ValueError("Trip must be accepted or arrived")
+        if delivery.status in (
+            DeliveryStatus.DELIVERED,
+            DeliveryStatus.CANCELLED,
+            DeliveryStatus.EXPIRED,
+            DeliveryStatus.FAILED,
+        ):
+            raise ValueError("Delivery can no longer be paid for")
 
-        existing = await self.db.execute(select(Payment).where(Payment.trip_id == trip.id))
+        existing = await self.db.execute(select(Payment).where(Payment.delivery_id == delivery.id))
         if existing.scalars().first():
-            raise ValueError("Payment already initialized for this trip")
+            raise ValueError("Payment already initialized for this delivery")
 
-        reference = f"RF-{trip.id}-{int(datetime.now(UTC).timestamp())}"
-        amount_kobo = trip.fare_final_kobo or trip.fare_estimate_kobo
+        reference = f"RF-{delivery.id}-{int(datetime.now(UTC).timestamp())}"
+        amount_kobo = delivery.price_final_kobo or (
+            delivery.price_estimate_kobo + delivery.service_fee_kobo
+        )
         commission_kobo = int(amount_kobo * settings.commission_percentage)
-        net_to_driver_kobo = amount_kobo - commission_kobo
+        net_to_courier_kobo = amount_kobo - commission_kobo
 
         if settings.paystack_secret_key:
             async with httpx.AsyncClient() as client:
@@ -61,7 +68,7 @@ class PaymentService:
                         "amount": amount_kobo,
                         "reference": reference,
                         "callback_url": f"{settings.app_name.lower()}://payment/callback",
-                        "metadata": {"trip_id": str(trip.id), "rider_id": str(rider_id)},
+                        "metadata": {"delivery_id": str(delivery.id), "customer_id": str(customer_id)},
                     },
                     timeout=30.0,
                 )
@@ -70,12 +77,12 @@ class PaymentService:
                     raise ValueError(f"Payment initialization failed: {result.get('message')}")
 
                 payment = Payment(
-                    trip_id=trip.id,
+                    delivery_id=delivery.id,
                     provider=PaymentProvider.PAYSTACK,
                     status=PaymentStatus.PROCESSING,
                     amount_kobo=amount_kobo,
                     commission_kobo=commission_kobo,
-                    net_to_driver_kobo=net_to_driver_kobo,
+                    net_to_courier_kobo=net_to_courier_kobo,
                     reference=reference,
                     provider_reference=result["data"]["access_code"],
                 )
@@ -89,12 +96,12 @@ class PaymentService:
                 )
         else:
             payment = Payment(
-                trip_id=trip.id,
+                delivery_id=delivery.id,
                 provider=PaymentProvider.PAYSTACK,
                 status=PaymentStatus.PROCESSING,
                 amount_kobo=amount_kobo,
                 commission_kobo=commission_kobo,
-                net_to_driver_kobo=net_to_driver_kobo,
+                net_to_courier_kobo=net_to_courier_kobo,
                 reference=reference,
             )
             self.db.add(payment)
@@ -159,39 +166,35 @@ class PaymentService:
         payment.provider_reference = paystack_data.get("id") or paystack_data.get("reference")
         payment.paid_at = datetime.now(UTC)
 
-        trip = await self.db.get(Trip, payment.trip_id)
-        if trip:
-            trip.fare_final_kobo = payment.amount_kobo
-            trip.commission_kobo = payment.commission_kobo
+        delivery = await self.db.get(Delivery, payment.delivery_id)
+        if delivery:
+            delivery.price_final_kobo = payment.amount_kobo
+            delivery.commission_kobo = payment.commission_kobo
 
-            driver_profile = await self.db.get(DriverProfile, trip.driver_id)
-            if driver_profile:
-                driver_profile.total_trips += 1
-
-            await self._credit_driver_wallet(payment)
+            await self._credit_courier_wallet(payment)
             await self._debit_commission(payment)
 
-    async def _credit_driver_wallet(self, payment: Payment):
+    async def _credit_courier_wallet(self, payment: Payment):
         entry = LedgerEntry(
-            user_id=payment.trip.driver_id,
-            trip_id=payment.trip_id,
-            entry_type="trip_payout",
-            amount_kobo=payment.net_to_driver_kobo,
-            balance_after_kobo=await self._get_balance(payment.trip.driver_id) + payment.net_to_driver_kobo,
+            user_id=payment.delivery.courier_id,
+            delivery_id=payment.delivery_id,
+            entry_type="delivery_payout",
+            amount_kobo=payment.net_to_courier_kobo,
+            balance_after_kobo=await self._get_balance(payment.delivery.courier_id) + payment.net_to_courier_kobo,
             reference=payment.reference,
-            description=f"Trip payout for trip {payment.trip_id}",
+            description=f"Delivery payout for delivery {payment.delivery_id}",
         )
         self.db.add(entry)
 
     async def _debit_commission(self, payment: Payment):
         entry = LedgerEntry(
-            user_id=payment.trip.driver_id,
-            trip_id=payment.trip_id,
+            user_id=payment.delivery.courier_id,
+            delivery_id=payment.delivery_id,
             entry_type="commission_debit",
             amount_kobo=-payment.commission_kobo,
-            balance_after_kobo=await self._get_balance(payment.trip.driver_id) - payment.commission_kobo,
+            balance_after_kobo=await self._get_balance(payment.delivery.courier_id) - payment.commission_kobo,
             reference=payment.reference,
-            description=f"Commission for trip {payment.trip_id}",
+            description=f"Commission for delivery {payment.delivery_id}",
         )
         self.db.add(entry)
 
@@ -201,39 +204,47 @@ class PaymentService:
         )
         return result.scalar() or 0
 
-    async def process_cash_trip_completion(self, trip_id: UUID):
-        trip = await self.db.get(Trip, trip_id)
-        if not trip or trip.payment_method.value != "cash":
+    async def process_cash_delivery_completion(self, delivery_id: UUID):
+        delivery = await self.db.get(Delivery, delivery_id)
+        if not delivery or delivery.payment_method.value not in ("cash", "cash_on_delivery"):
+            return
+        if not delivery.courier_id:
             return
 
-        commission_kobo = int(trip.fare_final_kobo * settings.commission_percentage)
-        net_to_driver_kobo = trip.fare_final_kobo - commission_kobo
+        amount_kobo = delivery.price_final_kobo or (
+            delivery.price_estimate_kobo + delivery.service_fee_kobo
+        )
+        commission_kobo = int(amount_kobo * settings.commission_percentage)
+        net_to_courier_kobo = amount_kobo - commission_kobo
 
         payment = Payment(
-            trip_id=trip.id,
+            delivery_id=delivery.id,
             provider=PaymentProvider.CASH,
             status=PaymentStatus.SUCCESS,
-            amount_kobo=trip.fare_final_kobo,
+            amount_kobo=amount_kobo,
             commission_kobo=commission_kobo,
-            net_to_driver_kobo=net_to_driver_kobo,
-            reference=f"CASH-{trip.id}",
+            net_to_courier_kobo=net_to_courier_kobo,
+            reference=f"CASH-{delivery.id}",
             paid_at=datetime.now(UTC),
         )
         self.db.add(payment)
 
-        await self._credit_driver_wallet(payment)
+        await self._credit_courier_wallet(payment)
         await self._debit_commission(payment)
 
-        driver_profile = await self.db.get(DriverProfile, trip.driver_id)
-        if driver_profile:
+        profile_result = await self.db.execute(
+            select(CourierProfile).where(CourierProfile.user_id == delivery.courier_id)
+        )
+        courier_profile = profile_result.scalars().first()
+        if courier_profile:
             debt_result = await self.db.execute(
                 select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
                 .where(
-                    LedgerEntry.user_id == trip.driver_id,
+                    LedgerEntry.user_id == delivery.courier_id,
                     LedgerEntry.amount_kobo < 0,
                     LedgerEntry.entry_type.in_(["commission_debit", "debt_settlement"]),
                 )
             )
             debt = abs(debt_result.scalar() or 0)
-            if debt > settings.driver_debt_limit_kobo:
-                driver_profile.is_online = False
+            if debt > settings.courier_debt_limit_kobo:
+                courier_profile.is_online = False

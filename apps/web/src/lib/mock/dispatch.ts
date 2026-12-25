@@ -125,7 +125,7 @@ export const RIDER = {
   name: "Musa Abdullahi",
   initials: "MA",
   rating: 4.9,
-  trips: 1240,
+  completedDeliveries: 1240,
   plate: "ABC-123XY",
   vehicle: "Red motorbike",
   phone: "+234 803 555 0142",

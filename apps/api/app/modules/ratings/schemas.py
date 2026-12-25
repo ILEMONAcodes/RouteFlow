@@ -13,7 +13,7 @@ class RatingResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    trip_id: str
+    delivery_id: str
     rater_id: str
     ratee_id: str
     rater_role: str

@@ -4,9 +4,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.security import get_current_user_token
 from app.modules.pricing.schemas import (
-    FareRuleCreate,
-    FareRuleResponse,
-    FareRuleUpdate,
+    PriceRuleCreate,
+    PriceRuleResponse,
+    PriceRuleUpdate,
     QuoteRequest,
     QuoteResponse,
 )
@@ -30,40 +30,40 @@ async def get_quote(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.get("/fare-rules", response_model=list[FareRuleResponse])
-async def get_fare_rules(
+@router.get("/price-rules", response_model=list[PriceRuleResponse])
+async def get_price_rules(
     token_data=Depends(get_current_user_token),
     service: PricingService = Depends(get_pricing_service),
 ):
     if token_data.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-    return await service.get_fare_rules()
+    return await service.get_price_rules()
 
 
-@router.post("/fare-rules", response_model=FareRuleResponse, status_code=status.HTTP_201_CREATED)
-async def create_fare_rule(
-    data: FareRuleCreate,
+@router.post("/price-rules", response_model=PriceRuleResponse, status_code=status.HTTP_201_CREATED)
+async def create_price_rule(
+    data: PriceRuleCreate,
     token_data=Depends(get_current_user_token),
     service: PricingService = Depends(get_pricing_service),
 ):
     if token_data.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     try:
-        return await service.create_fare_rule(data)
+        return await service.create_price_rule(data)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.put("/fare-rules/{category}", response_model=FareRuleResponse)
-async def update_fare_rule(
-    category: str,
-    data: FareRuleUpdate,
+@router.put("/price-rules/{vehicle_type}", response_model=PriceRuleResponse)
+async def update_price_rule(
+    vehicle_type: str,
+    data: PriceRuleUpdate,
     token_data=Depends(get_current_user_token),
     service: PricingService = Depends(get_pricing_service),
 ):
     if token_data.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     try:
-        return await service.update_fare_rule(category, data)
+        return await service.update_price_rule(vehicle_type, data)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
