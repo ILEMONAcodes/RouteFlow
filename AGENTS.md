@@ -98,7 +98,28 @@ Rider documents upload through `POST /v1/couriers/documents` (multipart,
 magic-byte checked, private storage; never a client-supplied path) and
 are approved/rejected per document in the dashboard; replacing a
 required document resets it to pending and forces an approved rider
-offline until re-approved.
+offline until re-approved. Every uploaded image (delivery photos and
+rider documents) is decoded and re-encoded server-side before storage
+(Pillow): EXIF orientation applied, EXIF/GPS/ICC/text metadata stripped,
+longest side capped at 2048px, 40MP decompression-bomb guard,
+transparency kept as PNG and everything else JPEG, animated images keep
+the first frame. PDFs pass through unchanged — PDF metadata stripping is
+still a TODO; do not claim it. Abuse-prone routes are IP/user
+rate-limited (Redis fixed window, per-instance in-process fallback
+without Redis; 429 + `Retry-After`): OTP request 10/hour/IP, OTP verify
+30/hour/IP, quotes 60/minute/IP, payment/remittance initialize
+20/hour/user+IP, uploads 30/hour/user+IP, admin mutations
+120/minute/user+IP, webhook flood cap 600/minute/IP. `TRUST_PROXY` makes
+the first `X-Forwarded-For` entry the client IP and is only safe behind
+a trusted proxy that overwrites that header. CORS origins come from
+`CORS_ORIGINS` (localhost defaults in development; production requires
+explicit origins and rejects `*`). Production boot refuses a
+missing/short/placeholder `SECRET_KEY`, unset/wildcard/invalid
+`CORS_ORIGINS`, or detectable default `DATABASE_URL` credentials, and
+warns (log only) when Termii/Paystack/S3 are unset. Cancelled paid
+deliveries with an unfinished refund sit in the dashboard Money
+"Refunds waiting" queue; admin retry re-asks Paystack idempotently and
+is audit-logged (still no refund outbox).
 Codes are shown only to the customer who booked; the API never sends them
 to the rider or to admin. Guests may browse and price a delivery;
 requesting a rider requires sign-in. The default rates behind the quote
@@ -178,7 +199,11 @@ assigned | picked_up | in_transit -> failed (receiver unreachable, etc.)
 
 **Service area:** an FCT polygon in PostGIS. Pickup and drop-off must both
 be inside it, checked on the server. Outside it, show: "We only operate
-within Abuja (FCT)."
+within Abuja (FCT)." Until ops seeds the authoritative boundary
+(`scripts/seed_service_area.py`, `--confirm-production` in production),
+the server checks a bundled **approximate** operational polygon
+(`FCT_POLYGON` in `app/modules/pricing/calc.py`) by point-in-polygon —
+never claim it is a survey/legal boundary.
 
 **Matching:** search online, approved riders near pickup first, widening the
 radius. Rank by pickup time, then rating and acceptance rate. Each request
@@ -232,7 +257,8 @@ POST /payments/webhooks/paystack  (raw-body HMAC-SHA512, secret key)
 POST /pricing/quotes          /admin/* overview, couriers (+approve/reject/
                               suspend/reinstate), document review, deliveries
                               (+detail/cancel), price rules (effective +
-                              create-or-update), payouts (list/approve/reject),
+                              create-or-update), payments (list by status,
+                              retry-refund), payouts (list/approve/reject),
                               remittances (manual cash by phone/ID), incidents
 WS  /ws    delivery status, rider position
 ```
@@ -243,8 +269,11 @@ through Redis so more than one API instance works.
 
 ## 8. Security and safety
 
-- Phone OTP login. Rate limit by phone and IP. Codes expire in 5 minutes,
-  five attempts.
+- Phone OTP login. Rate limit by phone and IP (defaults in section 3;
+  env-overridable, Redis-backed with per-instance fallback). Codes expire
+  in 5 minutes, five attempts. Security headers on API responses
+  (nosniff, frame DENY, no-referrer, no-store on auth/payment/admin,
+  HSTS only in production with an https `PUBLIC_WEB_URL`).
 - Short access tokens, rotating refresh tokens in httpOnly cookies.
 - Check role and ownership on every request.
 - Verify Paystack webhook signatures (HMAC-SHA512 over the raw body with
@@ -338,8 +367,8 @@ Admin sign-in gate, then sidebar: Overview KPI cards + needs-attention
 list, Deliveries (status filter, search by ID/receiver/phone/address/
 rider, detail panel with timeline/photos/cancel-with-reason), Riders
 (filter/search, document view/approve/reject, approve/reject/suspend/
-reinstate), Money (payout review after manual bank transfer, manual
-cash remittance, COD owed), Price rules (naira forms, placeholder-default
+reinstate), Money (payout review after manual bank transfer, refunds waiting with
+retry, manual cash remittance, COD owed), Price rules (naira forms, placeholder-default
 badge), Incidents (honest empty state). No mock jobs/riders/wallet
 figures, no admin create-delivery drawer, no fake fleet map.
 Needs-attention reasons in plain words ("No rider yet · waiting 12 min").
@@ -388,8 +417,9 @@ Finish and test each phase before the next.
 | 5 | WebSocket tracking, photo proof | Live marker + required pickup/proof photos |
 | 6 | Paystack, COD ledger, commission, payouts | Replayed webhook does not double credit (mocked Paystack; live test keys pending) |
 | 7 | Admin dashboard (real data), rider document upload/approval, price-rule editing | Admin approves documents + rider; rider goes online; quote reflects saved rate (stub tests; live E2E pending owner run) |
-| 8 | Ratings, share tracking, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
-| 9 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
+| 8 | Launch hardening: EXIF stripping, IP/user rate limits, CORS + production boot refusals, FCT polygon + seed, refund retry | Stub/fake tests pass; live Redis/PostGIS/production boot still owner-verified |
+| 9 | Ratings, share tracking, notifications (SMS/WhatsApp/push) | Alerts appear in admin |
+| 10 | Service worker/offline, rider app wrapper, monitoring | Location updates with screen off |
 
 ## 12. Working rules
 

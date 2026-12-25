@@ -265,7 +265,7 @@ def booking(**overrides) -> DeliveryCreate:
     return DeliveryCreate(**data)
 
 
-JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"routeflow-test-photo" + b"\xff\xd9"
+from image_fixtures import JPEG_BYTES  # noqa: E402
 
 
 def make_service(redis=None):

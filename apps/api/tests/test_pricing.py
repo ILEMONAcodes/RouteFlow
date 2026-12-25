@@ -7,10 +7,10 @@ from app.modules.pricing.calc import (
     PriceRuleValues,
     calculate_breakdown,
     default_rule,
-    ensure_within_fct_bbox,
+    ensure_within_fct,
     estimate_duration_min,
     haversine_km,
-    is_within_fct_bbox,
+    is_within_fct,
     road_distance_km,
     round_to_increment,
 )
@@ -75,12 +75,12 @@ def test_breakdown_always_reconciles(vehicle: str, distance_km: float) -> None:
 
 
 def test_fct_accepts_abuja_and_rejects_lagos() -> None:
-    assert is_within_fct_bbox(9.0765, 7.3986)
-    assert is_within_fct_bbox(*WUSE)
-    assert is_within_fct_bbox(*GWARIMPA)
-    assert not is_within_fct_bbox(*LAGOS)
+    assert is_within_fct(9.0765, 7.3986)
+    assert is_within_fct(*WUSE)
+    assert is_within_fct(*GWARIMPA)
+    assert not is_within_fct(*LAGOS)
     with pytest.raises(ValueError, match=r"We only operate within Abuja \(FCT\)\."):
-        ensure_within_fct_bbox(*LAGOS)
+        ensure_within_fct(*LAGOS)
     assert OUTSIDE_FCT_MESSAGE == "We only operate within Abuja (FCT)."
 
 
@@ -101,7 +101,7 @@ class _EmptyResult:
 
 
 class _StubSession:
-    """No seeded service area and no price rules: defaults + bbox fallback."""
+    """No seeded service area and no price rules: defaults + bundled polygon fallback."""
 
     async def execute(self, _statement: object) -> _EmptyResult:
         return _EmptyResult()
@@ -154,7 +154,7 @@ def test_quote_service_rejects_outside_fct_without_seeded_polygon() -> None:
 
 def test_quote_http_endpoint_with_stub_db() -> None:
     # Exercises routing, validation, and the response shape without Postgres:
-    # the stub session means no seeded polygon and no price rules.
+    # the stub session means no seeded service area and no price rules.
     from fastapi.testclient import TestClient
 
     from app.core.db import get_db

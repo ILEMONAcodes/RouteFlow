@@ -143,3 +143,24 @@ class ManualRemittanceResponse(BaseModel):
     reference: str
     balance_kobo: int
     owed_kobo: int
+
+
+class AdminPaymentResponse(BaseModel):
+    """Payment row for the admin Money view (refund queue)."""
+
+    id: str
+    delivery_id: str | None
+    user_id: str | None
+    customer_name: str | None = None
+    customer_phone: str | None = None
+    purpose: str
+    provider: str
+    method: str | None
+    status: str
+    amount_kobo: int
+    reference: str
+    refund_reference: str | None
+    failure_reason: str | None
+    created_at: datetime
+    paid_at: datetime | None
+    refunded_at: datetime | None

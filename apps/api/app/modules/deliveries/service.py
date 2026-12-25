@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.events import DeliveryEventBus, get_event_bus
+from app.core.images import ImageSanitizationError, SanitizedImage, sanitize_image
 from app.core.storage import (
     FileStorage,
     LocalFileStorage,
@@ -107,11 +108,6 @@ _IMAGE_TYPES = {
         and b[:4] == b"RIFF"
         and b[8:_WEBP_HEADER_BYTES] == b"WEBP",
     ),
-}
-_EXTENSION_CONTENT_TYPES = {
-    "jpg": "image/jpeg",
-    "png": "image/png",
-    "webp": "image/webp",
 }
 
 
@@ -611,12 +607,10 @@ class DeliveryService:
 
         self._check_photo_permission(delivery, user_id, user_role, kind)
 
-        extension, normalized_type = self._validate_image(
-            photo.data, photo.content_type
-        )
-        key = f"deliveries/{delivery.id}/{kind}/{uuid4().hex}.{extension}"
+        sanitized = self._validate_image(photo.data, photo.content_type)
+        key = f"deliveries/{delivery.id}/{kind}/{uuid4().hex}.{sanitized.extension}"
         try:
-            self.storage.put(key, photo.data, normalized_type)
+            self.storage.put(key, sanitized.data, sanitized.content_type)
         except StorageError as error:
             raise DeliveryError(str(error)) from error
 
@@ -644,7 +638,8 @@ class DeliveryService:
         return await self._build_response(delivery, user_role, user_id)
 
     @staticmethod
-    def _validate_image(data: bytes, content_type: str | None) -> tuple[str, str]:
+    def _validate_image(data: bytes, content_type: str | None) -> SanitizedImage:
+        """Magic-byte check, then decode/re-encode with metadata stripped."""
         if not data:
             raise DeliveryError("That photo was empty. Take it again and retry.")
         if len(data) > MAX_PHOTO_BYTES:
@@ -661,7 +656,10 @@ class DeliveryService:
                 "That file does not look like the photo it claims to be. "
                 "Take the photo again and retry."
             )
-        return extension, _EXTENSION_CONTENT_TYPES[extension]
+        try:
+            return sanitize_image(data, extension)
+        except ImageSanitizationError as error:
+            raise DeliveryError(str(error)) from error
 
     async def get_photo_file(
         self, key: str, user_id: UUID, user_role: str

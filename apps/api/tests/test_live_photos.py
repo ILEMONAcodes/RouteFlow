@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from image_fixtures import PNG_BYTES, WEBP_BYTES  # noqa: E402
 from starlette.websockets import WebSocketDisconnect
 from test_deliveries import (
     JPEG_BYTES,
@@ -51,9 +52,6 @@ from app.modules.live.service import (
     LiveForbiddenError,
     reset_location_throttles,
 )
-
-PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"routeflow-test-png"
-WEBP_BYTES = b"RIFF" + b"\x10\x00\x00\x00" + b"WEBP" + b"routeflow"
 
 
 class FakeRedisLive(FakeRedis):
@@ -444,14 +442,14 @@ def test_photo_happy_paths_and_receipt_urls(tmp_path):
             PhotoData(PNG_BYTES, "image/png"),
         )
     )
-    assert proof.proof_photo_url.endswith(".png")
+    assert proof.proof_photo_url.endswith(".jpg")  # opaque PNG re-encoded as JPEG
     webp = run(
         service.upload_photo(
             uuid.UUID(delivery.id), courier.id, "courier", "proof",
             PhotoData(WEBP_BYTES, "image/webp"),
         )
     )
-    assert webp.proof_photo_url.endswith(".webp")
+    assert webp.proof_photo_url.endswith(".jpg")  # opaque WebP re-encoded as JPEG
 
     done = run(
         service.complete_delivery(
@@ -578,11 +576,11 @@ def test_local_photo_serving_auth_ownership_and_traversal(tmp_path):
     key = uploaded.pickup_photo_url.removeprefix("/v1/files/")
 
     data, content_type = run(service.get_photo_file(key, customer.id, "customer"))
-    assert data == JPEG_BYTES and content_type == "image/jpeg"
+    assert data[:3] == b"\xff\xd8\xff" and content_type == "image/jpeg"
     data, _ = run(service.get_photo_file(key, courier.id, "courier"))
-    assert data == JPEG_BYTES
+    assert data[:3] == b"\xff\xd8\xff"
     data, _ = run(service.get_photo_file(key, uuid.uuid4(), "admin"))
-    assert data == JPEG_BYTES
+    assert data[:3] == b"\xff\xd8\xff"
 
     stranger = make_customer(db, name="Bello Stores", phone="+2348035550103")
     with pytest.raises(DeliveryNotFoundError):
@@ -624,7 +622,7 @@ def test_http_photo_upload_and_file_serving(tmp_path):
 
         fetched = client.get(photo_url)
         assert fetched.status_code == 200, fetched.text
-        assert fetched.content == JPEG_BYTES
+        assert fetched.content[:3] == b"\xff\xd8\xff"  # sanitized re-encode
         assert fetched.headers["content-type"].startswith("image/jpeg")
         assert "no-store" in fetched.headers["cache-control"]
 

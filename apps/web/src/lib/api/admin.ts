@@ -304,3 +304,34 @@ export function updateAdminPriceRule(
     body: values,
   });
 }
+
+
+export interface AdminPayment {
+  id: string;
+  delivery_id: string | null;
+  user_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  purpose: string;
+  provider: string;
+  method: string | null;
+  status: string;
+  amount_kobo: number;
+  reference: string;
+  refund_reference: string | null;
+  failure_reason: string | null;
+  created_at: string;
+  paid_at: string | null;
+  refunded_at: string | null;
+}
+
+export function listAdminPayments(status?: string): Promise<AdminPayment[]> {
+  return apiRequest<AdminPayment[]>(`/v1/admin/payments${query({ status })}`);
+}
+
+export function retryAdminRefund(id: string): Promise<AdminPayment> {
+  return apiRequest<AdminPayment>(`/v1/admin/payments/${id}/retry-refund`, {
+    method: "POST",
+    body: {},
+  });
+}

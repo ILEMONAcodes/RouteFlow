@@ -30,7 +30,7 @@ export interface QuoteResponse {
   rounding_adjustment_kobo: number;
 }
 
-export type QuoteErrorKind = "outside-fct" | "offline" | "server";
+export type QuoteErrorKind = "outside-fct" | "offline" | "rate-limited" | "server";
 
 export class QuoteApiError extends Error {
   kind: QuoteErrorKind;
@@ -117,7 +117,11 @@ export async function fetchQuote(
   if (!response.ok) {
     const message = serverMessage(body) ?? "We could not get a live price. Please try again.";
     const kind: QuoteErrorKind =
-      message === OUTSIDE_FCT_MESSAGE ? "outside-fct" : "server";
+      message === OUTSIDE_FCT_MESSAGE
+        ? "outside-fct"
+        : response.status === 429
+          ? "rate-limited"
+          : "server";
     throw new QuoteApiError(kind, message, response.status);
   }
 

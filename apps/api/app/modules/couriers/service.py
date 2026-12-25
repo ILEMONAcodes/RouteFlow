@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.images import ImageSanitizationError, sanitize_image
 from app.core.storage import (
     FileStorage,
     LocalFileStorage,
@@ -197,6 +198,17 @@ class CourierService:
         document_type = parse_document_type(document_type_value)
         validate_expiry(document_type, expiry_date)
         extension, canonical_type = validate_document_file(data, content_type)
+        if extension != "pdf":
+            # Images are decoded/re-encoded with EXIF and other metadata
+            # stripped; PDFs pass through unchanged for now (documented
+            # launch TODO — PDF metadata is not stripped).
+            try:
+                sanitized = sanitize_image(data, extension)
+            except ImageSanitizationError as exc:
+                raise DocumentError(str(exc)) from exc
+            data = sanitized.data
+            extension = sanitized.extension
+            canonical_type = sanitized.content_type
         try:
             storage = self.storage
         except StorageError as exc:
